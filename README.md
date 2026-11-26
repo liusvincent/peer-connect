@@ -1,8 +1,6 @@
 # Peer-Connect 
 
-### Try out the app -> https://peer-connect-weld.vercel.app/
-
-A pet project to learn about servers. Peer-Connect is a full-stack video calling web application inspired by Google Meet. This project was built to explore how real-time communication servers work and to practice system design through the implementation of an SFU (Selective Forwarding Unit) server.
+A personal project to learn about servers. Peer-Connect is a full-stack video calling web application inspired by Google Meet. This project was built to explore how real-time communication servers work and to practice system design through the implementation of an SFU (Selective Forwarding Unit) server.
 
 ### Built With
 **Frontend**
