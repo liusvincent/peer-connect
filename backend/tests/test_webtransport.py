@@ -56,8 +56,6 @@ def connect_headers(
 def mock_handler(*, control_stream_id: int | None = 11):
     handler = MagicMock(spec=WebTransportSession)
     handler.control_stream_id = control_stream_id
-    handler.message_queue = MagicMock(spec=asyncio.Queue)
-    handler.message_queue.join = AsyncMock()
     handler.connection = MagicMock()
     handler.transmit = MagicMock()
     return handler
@@ -135,6 +133,73 @@ class TestWebTransportSessionLifecycle:
         await session.close()
 
         session.meeting.close.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_close_waits_for_cleanup(self):
+        session = make_session(session_id=10)
+        cleanup_started = asyncio.Event()
+        allow_cleanup = asyncio.Event()
+
+        async def close_meeting():
+            cleanup_started.set()
+            await allow_cleanup.wait()
+
+        session.meeting.close = AsyncMock(side_effect=close_meeting)
+
+        first_close = asyncio.create_task(session.close())
+        await cleanup_started.wait()
+
+        second_close = asyncio.create_task(session.close())
+        await asyncio.sleep(0)
+
+        assert second_close.done() is False
+
+        allow_cleanup.set()
+        await asyncio.gather(first_close, second_close)
+
+        session.meeting.close.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_normal_input_end_processes_queued_messages(self):
+        session = make_session(session_id=10)
+        processed = []
+
+        async def record_message(message):
+            processed.append(message)
+
+        session.dispatch_message = AsyncMock(side_effect=record_message)
+
+        await session.handle_event(stream_event(b"first\nsecond\n"))
+        await asyncio.wait_for(session.finish_input(), timeout=0.1)
+
+        assert processed == [b"first", b"second"]
+        assert session.input_ended is True
+        assert session.message_worker is not None
+        assert session.message_worker.done()
+
+        await session.close()
+
+    @pytest.mark.asyncio
+    async def test_terminal_message_discards_pending_messages_without_hanging(self):
+        session = make_session(session_id=10)
+        processed = []
+        worker = session.message_worker
+
+        assert worker is not None
+
+        async def close_on_first_message(message):
+            processed.append(message)
+            await session.close()
+
+        session.dispatch_message = AsyncMock(side_effect=close_on_first_message)
+
+        await session.handle_event(stream_event(b"leave-room\ncreate-room\n"))
+        await asyncio.wait_for(session.finish_input(), timeout=0.1)
+        await asyncio.wait_for(worker, timeout=0.1)
+
+        assert processed == [b"leave-room"]
+        assert session.closed is True
+        assert session.message_queue.empty()
 
     @pytest.mark.asyncio
     async def test_close_does_not_request_termination(self, session):
@@ -480,7 +545,7 @@ class TestWebTransportProtocolEventRouting:
         assert protocol.handlers == {}
 
     @pytest.mark.asyncio
-    async def test_stream_end_drains_queue_before_closing(self, protocol):
+    async def test_stream_end_finishes_input_before_closing(self, protocol):
         handler = mock_handler()
         protocol.handlers[7] = handler
         protocol.close_handler = AsyncMock()
@@ -495,7 +560,7 @@ class TestWebTransportProtocolEventRouting:
         await protocol.handle_webtransport_event(event)
 
         handler.handle_event.assert_awaited_once_with(event)
-        handler.message_queue.join.assert_awaited_once_with()
+        handler.finish_input.assert_awaited_once_with()
         protocol.close_handler.assert_awaited_once_with(7)
 
     @pytest.mark.asyncio

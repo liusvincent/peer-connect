@@ -63,11 +63,13 @@ class WebTransportSession:
         self.meeting = MeetingHandler(room_manager, self.send_message, self.terminate)
         self.closed = False
         self.terminated = False
+        self.input_ended = False
+        self._close_complete = asyncio.Event()
 
         # message handling
         self.event_lock = asyncio.Lock()
         self.buffer = b""
-        self.message_queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self.message_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self.message_worker: asyncio.Task[None] | None = asyncio.create_task(
             self.process_messages()
         )
@@ -77,7 +79,7 @@ class WebTransportSession:
         appends messages into a queue to be processed by self.message_worker
         """
         async with self.event_lock:
-            if self.closed:
+            if self.closed or self.input_ended:
                 return
 
             # capture stream_id from event
@@ -99,19 +101,45 @@ class WebTransportSession:
                     self.message_queue.put_nowait(message)
 
     async def process_messages(self) -> None:
-        """Function for worker thread to process any queued messages"""
-        while not self.closed:
-            message = await self.message_queue.get()
+        """Process messages sequentially until input ends or the session closes."""
+        try:
+            while True:
+                message = await self.message_queue.get()
 
+                if message is None:
+                    return
+
+                try:
+                    await self.dispatch_message(message)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:
+                    print(f"Message handler failed: {err}")
+                    traceback.print_exc()
+
+                if self.closed:
+                    return
+        finally:
+            self._discard_pending_messages()
+
+    async def finish_input(self) -> None:
+        """Process accepted messages before ending the input side normally."""
+        async with self.event_lock:
+            if not self.closed and not self.input_ended:
+                self.input_ended = True
+                self.message_queue.put_nowait(None)
+
+            worker = self.message_worker
+
+        if worker is not None and worker is not asyncio.current_task():
+            await asyncio.gather(worker, return_exceptions=True)
+
+    def _discard_pending_messages(self) -> None:
+        while True:
             try:
-                await self.dispatch_message(message)
-            except asyncio.CancelledError:
-                raise
-            except Exception as err:
-                print(f"Message handler failed: {err}")
-                traceback.print_exc()
-            finally:
-                self.message_queue.task_done()
+                self.message_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
 
     async def dispatch_message(self, raw_message: bytes) -> None:
         try:
@@ -119,7 +147,7 @@ class WebTransportSession:
         except (UnicodeDecodeError, json.JSONDecodeError, ValidationError):
             self.send_message(MessageErrorResponse(message="invalid-message"))
             return
-    
+
         print(message.type)
 
         try:
@@ -224,22 +252,33 @@ class WebTransportSession:
         """
         async with self.event_lock:
             if self.closed:
-                return
+                wait_for_close = True
+                worker = None
+            else:
+                wait_for_close = False
+                self.closed = True
+                self.input_ended = True
+                worker = self.message_worker
+                self.message_worker = None
 
-            self.closed = True
+        if wait_for_close:
+            await self._close_complete.wait()
+            return
 
-            worker = self.message_worker
-            self.message_worker = None
-
-            if worker and worker is not asyncio.current_task():
+        try:
+            if worker is not None and worker is not asyncio.current_task():
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
+
+            self._discard_pending_messages()
 
             try:
                 await self.meeting.close()
             except Exception as err:
                 print(f"Meeting cleanup failed: {err}")
                 traceback.print_exc()
+        finally:
+            self._close_complete.set()
 
     async def terminate(self) -> None:
         if self.closed or self.terminated:
@@ -368,7 +407,7 @@ class WebTransportProtocol(QuicConnectionProtocol):
             return
 
         if event.stream_ended:
-            await handler.message_queue.join()
+            await handler.finish_input()
             await self.close_handler(event.session_id)
 
     async def close_handler(self, session_id: int) -> None:
