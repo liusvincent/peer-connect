@@ -16,7 +16,6 @@ from messages import (
     CreateRoomRequest,
     CreateUserRequest,
     CreateUserResponse,
-    JoinLobbyRequest,
     JoinRoomRequest,
     LeaveRoomRequest,
     RequestErrorResponse,
@@ -404,15 +403,11 @@ class TestWebTransportSessionDispatch:
                 "handle_create_room",
             ),
             (
-                JoinLobbyRequest(
-                    type="join-lobby",
+                JoinRoomRequest(
+                    type="join-room",
                     request_id="request-1",
                     room_id="room-1",
                 ),
-                "handle_join_lobby",
-            ),
-            (
-                JoinRoomRequest(type="join-room", request_id="request-1"),
                 "handle_join_room",
             ),
             (

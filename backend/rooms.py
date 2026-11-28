@@ -32,18 +32,11 @@ class RoomError(Exception):
         super().__init__(detail or code.value)
 
 
-class Role(StrEnum):
-    HOST = "host"
-    CO = "co"
-    MEMBER = "member"
-
-
 @dataclass(slots=True)
 class Participant:
     id: str
     name: str
     room_id: str | None = None
-    role: Role = Role.MEMBER
 
     on_track_published: (
         Callable[[str, str, MediaStreamTrack], Awaitable[None]] | None
@@ -90,7 +83,6 @@ class Room:
     def __init__(self, room_id: str) -> None:
         self.id = room_id
         self.participants: dict[str, Participant] = {}
-        self.lobby: dict[str, Participant] = {}
         self.publications: dict[TrackKey, TrackPublication] = {}
         self.media_participants: set[str] = set()
 
@@ -119,26 +111,6 @@ class Room:
             participant.room_id = self.id
             return True
 
-    async def add_to_lobby(self, participant: Participant) -> bool:
-        async with self.lock:
-            if self._is_current_participant(participant):
-                return False
-
-            self._ensure_can_join(participant)
-            self.lobby[participant.id] = participant
-            participant.room_id = self.id
-            return True
-
-    async def admit_participant(self, participant_id: str) -> None:
-        async with self.lock:
-            self._ensure_open()
-
-            participant = self.lobby.pop(participant_id, None)
-            if participant is None:
-                raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
-
-            self.participants[participant_id] = participant
-
     async def remove_participant(self, participant_id: str) -> bool:
         async with self._media_operation_lock:
             return await self._remove_participant(participant_id)
@@ -148,9 +120,6 @@ class Room:
             self._ensure_open()
 
             participant = self.participants.pop(participant_id, None)
-            if participant is None:
-                participant = self.lobby.pop(participant_id, None)
-
             if participant is None:
                 raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
 
@@ -184,7 +153,6 @@ class Room:
                         )
 
             participant.room_id = None
-            participant.role = Role.MEMBER
 
             should_close = not self.participants
             if should_close:
@@ -204,10 +172,7 @@ class Room:
         if participant.room_id != self.id:
             return False
 
-        return (
-            self.participants.get(participant.id) is participant
-            or self.lobby.get(participant.id) is participant
-        )
+        return self.participants.get(participant.id) is participant
 
     def _ensure_can_join(self, participant: Participant) -> None:
         self._ensure_open()
@@ -215,7 +180,7 @@ class Room:
         if participant.room_id is not None:
             raise RoomError(RoomErrorCode.PARTICIPANT_ALREADY_JOINED)
 
-        if participant.id in self.participants or participant.id in self.lobby:
+        if participant.id in self.participants:
             raise RoomError(RoomErrorCode.PARTICIPANT_ALREADY_JOINED)
 
     # Media state
@@ -438,7 +403,7 @@ class Room:
         async with self.lock:
             callbacks = [
                 (participant.id, participant.on_room_updated)
-                for participant in (*self.participants.values(), *self.lobby.values())
+                for participant in self.participants.values()
                 if participant.id != exclude_id
                 and participant.on_room_updated is not None
             ]
@@ -472,20 +437,15 @@ class Room:
                 self._close_started = True
                 self.closed = True
 
-                participants = [
-                    *self.participants.values(),
-                    *self.lobby.values(),
-                ]
+                participants = list(self.participants.values())
                 publications = list(self.publications.values())
 
                 self.participants.clear()
-                self.lobby.clear()
                 self.media_participants.clear()
                 self.publications.clear()
 
                 for participant in participants:
                     participant.room_id = None
-                    participant.role = Role.MEMBER
 
         if wait_for_close:
             await self._close_complete.wait()
@@ -529,7 +489,6 @@ class RoomManager:
             else:
                 should_reject = False
                 self.rooms[room.id] = room
-                participant.role = Role.HOST
 
         if should_reject:
             await room.close()
@@ -539,17 +498,11 @@ class RoomManager:
 
     async def join_room(self, participant: Participant, room_id: str) -> Room:
         room = await self._get_room(room_id)
-        added = await room.add_to_lobby(participant)
+        added = await room.add_participant(participant)
 
         if added:
             await room.notify_room_updated(exclude_id=participant.id)
 
-        return room
-
-    async def admit_participant(self, participant_id: str, room_id: str) -> Room:
-        room = await self._get_room(room_id)
-        await room.admit_participant(participant_id)
-        await room.notify_room_updated(exclude_id=participant_id)
         return room
 
     async def leave_room(self, participant_id: str, room_id: str) -> None:

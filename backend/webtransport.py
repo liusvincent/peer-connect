@@ -20,7 +20,6 @@ from messages import (
     ClientRequestBase,
     CreateRoomRequest,
     CreateUserRequest,
-    JoinLobbyRequest,
     JoinRoomRequest,
     LeaveRoomRequest,
     RequestErrorResponse,
@@ -221,8 +220,6 @@ class WebTransportSession:
                     return await self.meeting.handle_create_user(request)
                 case CreateRoomRequest():
                     return await self.meeting.handle_create_room(request)
-                case JoinLobbyRequest():
-                    return await self.meeting.handle_join_lobby(request)
                 case JoinRoomRequest():
                     return await self.meeting.handle_join_room(request)
                 case LeaveRoomRequest():

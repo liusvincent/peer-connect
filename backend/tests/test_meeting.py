@@ -187,15 +187,14 @@ class TestRoomRequests:
     @pytest.mark.asyncio
     async def test_room_error_does_not_close_meeting(self):
         handler = make_meeting()
-        handler.participant = make_participant(room_id="invalid")
+        handler.participant = make_participant(room_id=None)
 
-        handler.room_manager.admit_participant.side_effect = RoomError(
-            RoomErrorCode.NOT_FOUND
-        )
+        handler.room_manager.join_room.side_effect = RoomError(RoomErrorCode.NOT_FOUND)
 
         request = JoinRoomRequest(
             type="join-room",
             request_id="request-1",
+            room_id="invalid",
         )
 
         with pytest.raises(RoomError) as error:
@@ -203,8 +202,8 @@ class TestRoomRequests:
 
         assert error.value.code is RoomErrorCode.NOT_FOUND
 
-        handler.room_manager.admit_participant.assert_awaited_once_with(
-            "user-1",
+        handler.room_manager.join_room.assert_awaited_once_with(
+            handler.participant,
             "invalid",
         )
         assert handler.closed is False

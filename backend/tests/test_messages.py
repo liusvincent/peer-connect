@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from messages import (
     CreateUserRequest,
+    JoinRoomRequest,
     parse_client_message,
     serialize_server_message,
 )
@@ -33,6 +34,68 @@ def test_parse_client_message_rejects_invalid():
                 "request_id": "request-1",
             }
         )
+
+
+def test_parse_join_room_requires_room_id():
+    message = parse_client_message(
+        {
+            "type": "join-room",
+            "request_id": "request-1",
+            "room_id": "room-1",
+        }
+    )
+
+    assert isinstance(message, JoinRoomRequest)
+    assert message.room_id == "room-1"
+
+    with pytest.raises(ValidationError):
+        parse_client_message(
+            {
+                "type": "join-room",
+                "request_id": "request-1",
+            }
+        )
+
+    with pytest.raises(ValidationError):
+        parse_client_message(
+            {
+                "type": "join-lobby",
+                "request_id": "request-1",
+                "room_id": "room-1",
+            }
+        )
+
+
+def test_joined_room_serialization_has_no_lobby_or_roles():
+    result = serialize_server_message(
+        {
+            "type": "joined-room",
+            "request_id": "request-1",
+            "room": {
+                "id": "room-1",
+                "participants": {
+                    "user-1": {
+                        "id": "user-1",
+                        "name": "Alice",
+                    }
+                },
+            },
+        }
+    )
+
+    assert result == {
+        "type": "joined-room",
+        "request_id": "request-1",
+        "room": {
+            "id": "room-1",
+            "participants": {
+                "user-1": {
+                    "id": "user-1",
+                    "name": "Alice",
+                }
+            },
+        },
+    }
 
 
 @pytest.fixture

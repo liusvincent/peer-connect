@@ -11,7 +11,6 @@ class ParticipantInfo(BaseModel):
 
     id: str
     name: str
-    role: Literal["host", "co", "member"]
 
 
 class RoomInfo(BaseModel):
@@ -19,7 +18,6 @@ class RoomInfo(BaseModel):
 
     id: str
     participants: dict[str, ParticipantInfo]
-    lobby: dict[str, ParticipantInfo]
 
 
 class MediaSubscriptionHint(BaseModel):
@@ -57,13 +55,9 @@ class CreateRoomRequest(ClientRequestBase):
     type: Literal["create-room"]
 
 
-class JoinLobbyRequest(ClientRequestBase):
-    type: Literal["join-lobby"]
-    room_id: str
-
-
 class JoinRoomRequest(ClientRequestBase):
     type: Literal["join-room"]
+    room_id: str
 
 
 class LeaveRoomRequest(ClientRequestBase):
@@ -74,7 +68,6 @@ ClientRequest = Annotated[
     WebRTCOfferRequest
     | CreateUserRequest
     | CreateRoomRequest
-    | JoinLobbyRequest
     | JoinRoomRequest
     | LeaveRoomRequest,
     Field(discriminator="type"),
@@ -128,11 +121,6 @@ class JoinedRoomResponse(ServerResponseBase):
     room: RoomInfo
 
 
-class JoinedLobbyResponse(ServerResponseBase):
-    type: Literal["joined-lobby"] = "joined-lobby"
-    room: RoomInfo
-
-
 class LeftRoomResponse(ServerResponseBase):
     type: Literal["left-room"] = "left-room"
     room_id: str
@@ -143,7 +131,6 @@ ServerResponse = Annotated[
     | CreateUserResponse
     | RequestErrorResponse
     | JoinedRoomResponse
-    | JoinedLobbyResponse
     | LeftRoomResponse,
     Field(discriminator="type"),
 ]

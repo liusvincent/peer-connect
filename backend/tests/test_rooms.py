@@ -6,7 +6,6 @@ import pytest
 import rooms as rooms_module
 from rooms import (
     Participant,
-    Role,
     Room,
     RoomError,
     RoomErrorCode,
@@ -87,7 +86,6 @@ class TestRoomState:
         participant = Participant(
             id="user-1",
             name="Alice",
-            role=Role.HOST,
         )
         await room.add_participant(participant)
 
@@ -96,10 +94,9 @@ class TestRoomState:
         assert should_close is True
         assert room.closed is True
         assert participant.room_id is None
-        assert participant.role is Role.MEMBER
 
         with pytest.raises(RoomError) as error:
-            await room.add_to_lobby(Participant(id="user-2", name="Bob"))
+            await room.add_participant(Participant(id="user-2", name="Bob"))
 
         assert error.value.code is RoomErrorCode.CLOSED
 
@@ -444,33 +441,32 @@ class TestRoomManagerConcurrency:
         await publishing
 
     @pytest.mark.asyncio
-    async def test_leaving_last_participant_closes_lobby_sessions(self):
+    async def test_join_room_adds_participant_directly(self):
         manager = RoomManager()
-        host = Participant(id="host", name="Alice")
+        creator = Participant(id="creator", name="Alice")
         guest = Participant(id="guest", name="Bob")
 
-        room = await manager.create_room(host)
+        room = await manager.create_room(creator)
         await manager.join_room(guest, room.id)
 
-        await manager.leave_room(host.id, room.id)
-
-        assert room.id not in manager.rooms
-        assert room.closed is True
-        assert guest.room_id is None
-        assert room.lobby == {}
+        assert room.participants == {
+            creator.id: creator,
+            guest.id: guest,
+        }
+        assert guest.room_id == room.id
 
     @pytest.mark.asyncio
     async def test_cleanup_failure_does_not_leave_closed_room_registered(self):
         manager = RoomManager()
-        host = Participant(id="host", name="Alice")
-        room = await manager.create_room(host)
+        creator = Participant(id="creator", name="Alice")
+        room = await manager.create_room(creator)
 
         publication = MagicMock(spec=TrackPublication)
         publication.close.side_effect = RuntimeError("cleanup failed")
-        room.publications[TrackKey(host.id, "camera")] = publication
+        room.publications[TrackKey(creator.id, "camera")] = publication
 
         with pytest.raises(RuntimeError, match="cleanup failed"):
-            await manager.leave_room(host.id, room.id)
+            await manager.leave_room(creator.id, room.id)
 
         assert room.id not in manager.rooms
         assert room.closed is True

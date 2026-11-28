@@ -4,8 +4,6 @@ from messages import (
     ServerMessage,
     CreateRoomRequest,
     CreateUserRequest,
-    JoinLobbyRequest,
-    JoinedLobbyResponse,
     JoinRoomRequest,
     JoinedRoomResponse,
     LeaveRoomRequest,
@@ -285,29 +283,14 @@ class MeetingHandler:
             await self.close()
             raise
 
-    async def handle_join_lobby(self, request: ClientRequest) -> ServerResponse:
-        assert isinstance(request, JoinLobbyRequest)
+    async def handle_join_room(self, request: ClientRequest) -> ServerResponse:
+        assert isinstance(request, JoinRoomRequest)
 
         participant = self._require_participant()
 
         room = await self.room_manager.join_room(
             participant,
             request.room_id,
-        )
-
-        return JoinedLobbyResponse(
-            request_id=request.request_id,
-            room=room,
-        )
-
-    async def handle_join_room(self, request: ClientRequest) -> ServerResponse:
-        assert isinstance(request, JoinRoomRequest)
-
-        participant, room_id = self._require_participant_in_room()
-
-        room = await self.room_manager.admit_participant(
-            participant.id,
-            room_id,
         )
 
         return JoinedRoomResponse(
