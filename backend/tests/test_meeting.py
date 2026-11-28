@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from meeting import MeetingHandler, UserNotCreated
 from messages import CreateRoomRequest, JoinRoomRequest, WebRTCOfferRequest
-from rooms import Participant, RoomManager, RoomNotFound
+from rooms import Participant, RoomError, RoomErrorCode, RoomManager
 from webrtc import WebRTCSession
 
 
@@ -24,12 +24,14 @@ def make_meeting():
         on_terminated=AsyncMock(),
     )
 
+
 def make_webrtc():
     return WebRTCSession(
         publish_track=AsyncMock(),
         unpublish_track=AsyncMock(),
         on_terminated=AsyncMock(),
     )
+
 
 class TestMeetingLifecycle:
     def test_starts_open_without_user_or_webrtc(self):
@@ -97,9 +99,7 @@ class TestMeetingLifecycle:
 
         handler.participant = participant
         handler.webrtc = webrtc
-        handler.room_manager.leave_room.side_effect = RuntimeError(
-            "leave failed"
-        )
+        handler.room_manager.leave_room.side_effect = RuntimeError("leave failed")
 
         with pytest.raises(RuntimeError, match="leave failed"):
             await handler.close()
@@ -138,9 +138,7 @@ class TestMeetingLifecycle:
     @pytest.mark.asyncio
     async def test_webrtc_termination_still_terminates_when_close_fails(self):
         handler = make_meeting()
-        handler.close = AsyncMock(
-            side_effect=RuntimeError("cleanup failed")
-        )
+        handler.close = AsyncMock(side_effect=RuntimeError("cleanup failed"))
 
         with pytest.raises(RuntimeError, match="cleanup failed"):
             await handler._handle_webrtc_terminated()
@@ -191,15 +189,19 @@ class TestRoomRequests:
         handler = make_meeting()
         handler.participant = make_participant(room_id="invalid")
 
-        handler.room_manager.admit_participant.side_effect = RoomNotFound()
+        handler.room_manager.admit_participant.side_effect = RoomError(
+            RoomErrorCode.NOT_FOUND
+        )
 
         request = JoinRoomRequest(
             type="join-room",
             request_id="request-1",
         )
 
-        with pytest.raises(RoomNotFound):
+        with pytest.raises(RoomError) as error:
             await handler.handle_join_room(request)
+
+        assert error.value.code is RoomErrorCode.NOT_FOUND
 
         handler.room_manager.admit_participant.assert_awaited_once_with(
             "user-1",

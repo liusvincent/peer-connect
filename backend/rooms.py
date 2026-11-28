@@ -1,33 +1,31 @@
 from __future__ import annotations
 
-from aiortc.contrib.media import MediaRelay, MediaBlackhole
-from aiortc import MediaStreamTrack
-
-from typing import Callable, Awaitable
-from dataclasses import dataclass
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from enum import StrEnum
 from uuid import uuid4
-import asyncio
+
+from aiortc import MediaStreamTrack
+from aiortc.contrib.media import MediaBlackhole, MediaRelay
+
+
+class RoomErrorCode(StrEnum):
+    CLOSED = "room-closed"
+    MANAGER_CLOSED = "room-manager-closed"
+    NOT_FOUND = "room-not-found"
+    PARTICIPANT_NOT_FOUND = "participant-not-found"
+    PARTICIPANT_ALREADY_JOINED = "participant-already-joined"
 
 
 class RoomError(Exception):
-    code = "room-error"
-
-
-class RoomNotFound(RoomError):
-    code = "room-not-found"
-
-
-class ParticipantAlreadyInRoom(RoomError):
-    code = "participant-already-in-room"
-
-
-class ParticipantAlreadyJoined(RoomError):
-    code = "participant-already-joined"
-
-
-class ParticipantNotFound(RoomError):
-    code = "participant-not-found"
+    def __init__(
+        self,
+        code: RoomErrorCode,
+        detail: str | None = None,
+    ) -> None:
+        self.code = code
+        super().__init__(detail or code.value)
 
 
 class Role(StrEnum):
@@ -36,7 +34,7 @@ class Role(StrEnum):
     MEMBER = "member"
 
 
-@dataclass
+@dataclass(slots=True)
 class Participant:
     id: str
     name: str
@@ -51,324 +49,443 @@ class Participant:
     on_room_updated: Callable[[Room], None] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TrackKey:
+    publisher_id: str
+    track_id: str
+
+
+@dataclass(slots=True)
+class TrackPublication:
+    source_track: MediaStreamTrack
+    sink: MediaBlackhole
+    sink_track: MediaStreamTrack
+    _close_lock: asyncio.Lock = field(
+        default_factory=asyncio.Lock,
+        init=False,
+        repr=False,
+    )
+    _closed: bool = field(default=False, init=False, repr=False)
+
+    async def close(self) -> None:
+        async with self._close_lock:
+            if self._closed:
+                return
+
+            self._closed = True
+
+            try:
+                await self.sink.stop()
+            finally:
+                self.sink_track.stop()
+
+
 class Room:
-    """Room Logic Handler"""
+    """Owns the mutable state and media routing for one room."""
 
     def __init__(self, room_id: str) -> None:
         self.id = room_id
         self.participants: dict[str, Participant] = {}
         self.lobby: dict[str, Participant] = {}
-
-        self.published_tracks: dict[tuple[str, str], MediaStreamTrack] = {}
+        self.publications: dict[TrackKey, TrackPublication] = {}
         self.media_participants: set[str] = set()
+
         self.relay = MediaRelay()
-        self.track_sinks: dict[
-            tuple[str, str],
-            tuple[MediaBlackhole, MediaStreamTrack],
-        ] = {}
 
-    def _ensure_can_join(self, participant: Participant) -> None:
-        if participant.room_id is not None:
-            raise ParticipantAlreadyInRoom(participant.id)
+        # This lock protects only this room's mutable state. External callbacks
+        # are always invoked after it has been released.
+        self.lock = asyncio.Lock()
+        self.closed = False
+        self._close_started = False
+        self._close_complete = asyncio.Event()
 
-        if participant.id in self.participants or participant.id in self.lobby:
-            raise ParticipantAlreadyJoined(participant.id)
+    # Participant state
 
-    def add_participant(self, participant: Participant) -> None:
-        self._ensure_can_join(participant)
+    async def add_participant(self, participant: Participant) -> bool:
+        async with self.lock:
+            if self._is_current_participant(participant):
+                return False
 
-        self.participants[participant.id] = participant
-        participant.room_id = self.id
+            self._ensure_can_join(participant)
+            self.participants[participant.id] = participant
+            participant.room_id = self.id
+            return True
 
-    def add_to_lobby(self, participant: Participant) -> None:
-        self._ensure_can_join(participant)
+    async def add_to_lobby(self, participant: Participant) -> bool:
+        async with self.lock:
+            if self._is_current_participant(participant):
+                return False
 
-        self.lobby[participant.id] = participant
-        participant.room_id = self.id
+            self._ensure_can_join(participant)
+            self.lobby[participant.id] = participant
+            participant.room_id = self.id
+            return True
 
     async def admit_participant(self, participant_id: str) -> None:
-        participant = self.lobby.pop(participant_id, None)
+        async with self.lock:
+            self._ensure_open()
 
-        if participant is None:
-            raise ParticipantNotFound(participant_id)
-
-        self.participants[participant_id] = participant
-
-    async def remove_participant(self, participant_id: str) -> None:
-        participant = self.participants.pop(participant_id, None)
-
-        if participant is None:
             participant = self.lobby.pop(participant_id, None)
+            if participant is None:
+                raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
 
-        if participant is None:
-            raise ParticipantNotFound(participant_id)
+            self.participants[participant_id] = participant
 
-        self.media_participants.discard(participant_id)
+    async def remove_participant(self, participant_id: str) -> bool:
+        async with self.lock:
+            self._ensure_open()
 
-        published_keys = [
-            key for key in self.published_tracks if key[0] == participant_id
-        ]
+            participant = self.participants.pop(participant_id, None)
+            if participant is None:
+                participant = self.lobby.pop(participant_id, None)
 
-        affected = set()
+            if participant is None:
+                raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
 
-        for publisher_id, track_id in published_keys:
-            affected.update(
-                await self.unpublish_track(
-                    publisher_id,
-                    track_id,
-                )
-            )
+            self.media_participants.discard(participant_id)
 
-        self.request_negotiation(affected)
+            publication_entries = [
+                (key, self.publications.pop(key))
+                for key in list(self.publications)
+                if key.publisher_id == participant_id
+            ]
 
-        participant.room_id = None
-        participant.role = Role.MEMBER
+            unpublish_notifications: list[
+                tuple[Callable[[str, str], Awaitable[None]], str, str]
+            ] = []
+            affected: set[str] = set()
 
-    def has_no_participants(self) -> bool:
-        return not self.participants
+            for key, _ in publication_entries:
+                for subscriber_id, subscriber in self.participants.items():
+                    callback = subscriber.on_track_unpublished
+                    if (
+                        subscriber_id != participant_id
+                        and subscriber_id in self.media_participants
+                        and callback is not None
+                    ):
+                        unpublish_notifications.append(
+                            (callback, key.publisher_id, key.track_id)
+                        )
+                        affected.add(subscriber_id)
 
-    async def close(self) -> None:
-        sinks = list(self.track_sinks.values())
-        self.track_sinks.clear()
+            negotiation_callbacks = self._negotiation_callbacks(affected)
 
-        await asyncio.gather(
-            *(sink.stop() for sink, _ in sinks),
-            return_exceptions=True,
-        )
-
-        for _, sink_track in sinks:
-            sink_track.stop()
-
-        for participant in (*self.participants.values(), *self.lobby.values()):
             participant.room_id = None
             participant.role = Role.MEMBER
 
-        self.published_tracks.clear()
-        self.media_participants.clear()
-        self.participants.clear()
-        self.lobby.clear()
+            should_close = not self.participants
+            if should_close:
+                # Reject new work while RoomManager removes and closes the room.
+                self.closed = True
 
-    async def publish_track(
-        self, publisher_id: str, track: MediaStreamTrack
-    ) -> set[str]:
-        """For all participants (subscribers) create a proxy track
-        then add the proxy track to their webrtc
-        """
-        affected = set()
+        cleanup = [publication.close() for _, publication in publication_entries]
+        unpublish_callbacks = [
+            callback(publisher_id, track_id)
+            for callback, publisher_id, track_id in unpublish_notifications
+        ]
+        await _await_all(*cleanup, *unpublish_callbacks)
+        _invoke_callbacks(negotiation_callbacks)
+        return should_close
 
-        if publisher_id not in self.participants:
-            raise ParticipantNotFound(publisher_id)
+    def _is_current_participant(self, participant: Participant) -> bool:
+        if participant.room_id != self.id:
+            return False
 
-        key = (publisher_id, track.id)
+        return (
+            self.participants.get(participant.id) is participant
+            or self.lobby.get(participant.id) is participant
+        )
 
-        if key in self.published_tracks:
-            return affected
+    def _ensure_can_join(self, participant: Participant) -> None:
+        self._ensure_open()
 
-        self.published_tracks[key] = track
+        if participant.room_id is not None:
+            raise RoomError(RoomErrorCode.PARTICIPANT_ALREADY_JOINED)
 
-        sink_track = self.relay.subscribe(track, buffered=False)
+        if participant.id in self.participants or participant.id in self.lobby:
+            raise RoomError(RoomErrorCode.PARTICIPANT_ALREADY_JOINED)
 
-        sink = MediaBlackhole()
-        sink.addTrack(sink_track)
-        await sink.start()
-
-        self.track_sinks[key] = (sink, sink_track)
-
-        callbacks = []
-
-        subscribers = list(self.participants.items())
-        for subscriber_id, subscriber in subscribers:
-            if subscriber_id == publisher_id:
-                continue
-
-            if subscriber_id not in self.media_participants:
-                continue
-
-            relayed_track = self.relay.subscribe(track, buffered=False)
-
-            callbacks.append(
-                subscriber.on_track_published(
-                    publisher_id,
-                    track.id,
-                    relayed_track,
-                )
-            )
-
-            affected.add(subscriber_id)
-
-        await asyncio.gather(*callbacks)
-        return affected
-
-    async def unpublish_track(self, publisher_id: str, track_id: str) -> set[str]:
-        """For all participants remove the publisher's relayed track"""
-        affected = set()
-
-        key = (publisher_id, track_id)
-        track = self.published_tracks.pop(key, None)
-
-        if track is None:
-            return affected
-
-        sink_entry = self.track_sinks.pop(key, None)
-
-        if sink_entry is not None:
-            sink, sink_track = sink_entry
-            await sink.stop()
-            sink_track.stop()
-
-        callbacks = []
-
-        subscribers = list(self.participants.items())
-        for subscriber_id, subscriber in subscribers:
-            if subscriber_id == publisher_id:
-                continue
-
-            if subscriber_id not in self.media_participants:
-                continue
-
-            callbacks.append(subscriber.on_track_unpublished(publisher_id, track_id))
-
-            affected.add(subscriber_id)
-
-        await asyncio.gather(*callbacks)
-        return affected
+    # Media state
 
     async def activate_participant_media(
         self,
         participant_id: str,
         incoming_tracks: list[MediaStreamTrack],
     ) -> None:
-        """Catch up: Initialization
-        Publish your tracks
-        and suscribe to your remote peer tracks
-        """
-        participant = self.participants.get(participant_id)
+        async with self.lock:
+            self._ensure_open()
 
-        if participant is None:
-            raise ParticipantNotFound(participant_id)
+            participant = self.participants.get(participant_id)
+            if participant is None:
+                raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
 
-        self.media_participants.add(participant_id)
+            self.media_participants.add(participant_id)
+            existing_publications = list(self.publications.items())
+            publish_callback = participant.on_track_published
 
-        affected = set()
+        affected: set[str] = set()
 
         for track in incoming_tracks:
             affected.update(await self.publish_track(participant_id, track))
 
-        subscribed = await self._subscribe_to_existing_tracks(participant)
+        if publish_callback is not None:
+            subscriptions = []
 
-        if subscribed:
-            affected.add(participant.id)
+            for key, publication in existing_publications:
+                if key.publisher_id == participant_id:
+                    continue
 
-        self.request_negotiation(affected)
+                relayed_track = self.relay.subscribe(
+                    publication.source_track,
+                    buffered=False,
+                )
+                subscriptions.append(
+                    _deliver_published_track(
+                        publish_callback,
+                        key.publisher_id,
+                        key.track_id,
+                        relayed_track,
+                    )
+                )
 
-    async def _subscribe_to_existing_tracks(self, subscriber: Participant) -> bool:
-        """For all published track,
-        subscribe to each one of them unless it's yours
-        """
-        subscribed = False
-        published_tracks = list(self.published_tracks.items())
+            if subscriptions:
+                await _await_all(*subscriptions)
+                affected.add(participant_id)
 
-        for (publisher_id, track_id), track in published_tracks:
-            if publisher_id == subscriber.id:
-                continue
+        await self.request_negotiation(affected)
 
-            relayed_track = self.relay.subscribe(track, buffered=False)
+    async def publish_track(
+        self,
+        publisher_id: str,
+        track: MediaStreamTrack,
+    ) -> set[str]:
+        async with self.lock:
+            self._ensure_open()
 
-            await subscriber.on_track_published(
-                publisher_id,
-                track_id,
-                relayed_track,
+            if publisher_id not in self.participants:
+                raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
+
+            key = TrackKey(publisher_id, track.id)
+            if key in self.publications:
+                return set()
+
+            sink = MediaBlackhole()
+            sink_track = self.relay.subscribe(track, buffered=False)
+            sink.addTrack(sink_track)
+
+            # MediaBlackhole.start() only starts its internal consumer tasks and
+            # does not call back into Room, so it is safe to finish creating the
+            # publication while the state lock is held.
+            await sink.start()
+
+            self.publications[key] = TrackPublication(
+                source_track=track,
+                sink=sink,
+                sink_track=sink_track,
             )
 
-            subscribed = True
+            subscribers = [
+                (subscriber_id, subscriber.on_track_published)
+                for subscriber_id, subscriber in self.participants.items()
+                if subscriber_id != publisher_id
+                and subscriber_id in self.media_participants
+                and subscriber.on_track_published is not None
+            ]
 
-        return subscribed
+        callbacks = []
 
-    def request_negotiation(self, participant_ids: set[str]) -> None:
+        for _, callback in subscribers:
+            assert callback is not None
+            relayed_track = self.relay.subscribe(track, buffered=False)
+            callbacks.append(
+                _deliver_published_track(
+                    callback,
+                    publisher_id,
+                    track.id,
+                    relayed_track,
+                )
+            )
+
+        await _await_all(*callbacks)
+        return {subscriber_id for subscriber_id, _ in subscribers}
+
+    async def unpublish_track(
+        self,
+        publisher_id: str,
+        track_id: str,
+    ) -> set[str]:
+        async with self.lock:
+            self._ensure_open()
+
+            publication = self.publications.pop(
+                TrackKey(publisher_id, track_id),
+                None,
+            )
+            if publication is None:
+                return set()
+
+            subscribers = [
+                (subscriber_id, subscriber.on_track_unpublished)
+                for subscriber_id, subscriber in self.participants.items()
+                if subscriber_id != publisher_id
+                and subscriber_id in self.media_participants
+                and subscriber.on_track_unpublished is not None
+            ]
+
+        callbacks = [
+            callback(publisher_id, track_id)
+            for _, callback in subscribers
+            if callback is not None
+        ]
+        await _await_all(publication.close(), *callbacks)
+        return {subscriber_id for subscriber_id, _ in subscribers}
+
+    async def request_negotiation(self, participant_ids: set[str]) -> None:
+        async with self.lock:
+            callbacks = self._negotiation_callbacks(participant_ids)
+
+        _invoke_callbacks(callbacks)
+
+    def _negotiation_callbacks(
+        self,
+        participant_ids: set[str],
+    ) -> list[Callable[[], None]]:
+        callbacks = []
+
         for participant_id in participant_ids:
             participant = self.participants.get(participant_id)
-
             if participant and participant.on_negotiation_needed:
-                participant.on_negotiation_needed()
+                callbacks.append(participant.on_negotiation_needed)
 
-    def notify_room_updated(self, *, exclude_id: str | None = None) -> None:
-        recipients = [
-            *self.participants.values(),
-            *self.lobby.values(),
-        ]
+        return callbacks
 
-        for participant in recipients:
-            if participant.id == exclude_id:
-                continue
+    # Notifications
 
-            if participant.on_room_updated:
-                participant.on_room_updated(self)
+    async def notify_room_updated(self, *, exclude_id: str | None = None) -> None:
+        async with self.lock:
+            callbacks = [
+                participant.on_room_updated
+                for participant in (*self.participants.values(), *self.lobby.values())
+                if participant.id != exclude_id
+                and participant.on_room_updated is not None
+            ]
 
-    def broadcast() -> None:
-        pass
+        for callback in callbacks:
+            assert callback is not None
+            callback(self)
+
+    # Lifecycle
+
+    async def close(self) -> None:
+        async with self.lock:
+            if self._close_started:
+                wait_for_close = True
+                participants: list[Participant] = []
+                publications: list[TrackPublication] = []
+            else:
+                wait_for_close = False
+                self._close_started = True
+                self.closed = True
+
+                participants = [
+                    *self.participants.values(),
+                    *self.lobby.values(),
+                ]
+                publications = list(self.publications.values())
+
+                self.participants.clear()
+                self.lobby.clear()
+                self.media_participants.clear()
+                self.publications.clear()
+
+                for participant in participants:
+                    participant.room_id = None
+                    participant.role = Role.MEMBER
+
+        if wait_for_close:
+            await self._close_complete.wait()
+            return
+
+        try:
+            await asyncio.gather(
+                *(publication.close() for publication in publications),
+                return_exceptions=True,
+            )
+        finally:
+            self._close_complete.set()
+
+    def _ensure_open(self) -> None:
+        if self.closed:
+            raise RoomError(RoomErrorCode.CLOSED)
 
 
 class RoomManager:
-    """Handles all room on the server"""
+    """Owns the room registry; individual Room instances own room state."""
 
     def __init__(self) -> None:
         self.rooms: dict[str, Room] = {}
         self.lock = asyncio.Lock()
+        self.closed = False
+        self._close_complete = asyncio.Event()
+        self._closing_rooms: dict[str, Room] = {}
+
+    # Room operations
 
     async def create_room(self, participant: Participant) -> Room:
         async with self.lock:
-            room_id = str(uuid4())
-            room = Room(room_id)
+            self._ensure_open()
 
-            room.add_participant(participant)
-            self.rooms[room_id] = room
-            participant.role = Role.HOST
+        room = Room(str(uuid4()))
+        await room.add_participant(participant)
 
-            return room
+        async with self.lock:
+            if self.closed:
+                should_reject = True
+            else:
+                should_reject = False
+                self.rooms[room.id] = room
+                participant.role = Role.HOST
 
-    def _get_room(self, room_id: str) -> Room:
-        room = self.rooms.get(room_id)
-
-        if room is None:
-            raise RoomNotFound()
+        if should_reject:
+            await room.close()
+            raise RoomError(RoomErrorCode.MANAGER_CLOSED)
 
         return room
 
     async def join_room(self, participant: Participant, room_id: str) -> Room:
-        async with self.lock:
-            room = self._get_room(room_id)
+        room = await self._get_room(room_id)
+        added = await room.add_to_lobby(participant)
 
-            if participant.room_id == room_id:
-                return room  # repeated join
+        if added:
+            await room.notify_room_updated(exclude_id=participant.id)
 
-            room.add_to_lobby(participant)
-            room.notify_room_updated(exclude_id=participant.id)
-
-            return room
+        return room
 
     async def admit_participant(self, participant_id: str, room_id: str) -> Room:
-        async with self.lock:
-            room = self._get_room(room_id)
-
-            await room.admit_participant(participant_id)
-            room.notify_room_updated(exclude_id=participant_id)
-
-            return room
+        room = await self._get_room(room_id)
+        await room.admit_participant(participant_id)
+        await room.notify_room_updated(exclude_id=participant_id)
+        return room
 
     async def leave_room(self, participant_id: str, room_id: str) -> None:
-        async with self.lock:
-            room = self._get_room(room_id)
-            await room.remove_participant(participant_id)
+        room = await self._get_room(room_id)
 
-            if room.has_no_participants():
-                await self._close_room(room_id)
-            else:
-                room.notify_room_updated()
+        try:
+            should_close = await room.remove_participant(participant_id)
+        except BaseException:
+            # The state mutation happens before media cleanup and callbacks. If
+            # that cleanup fails after the last participant was removed, the
+            # room must still be removed from the registry.
+            if room.closed:
+                await self.close_room(room_id)
+            raise
 
-    async def _close_room(self, room_id: str) -> None:
-        room = self._get_room(room_id)
-        del self.rooms[room_id]
-        await room.close()
+        if should_close:
+            await self.close_room(room_id)
+        else:
+            await room.notify_room_updated()
+
+    # Media operations
 
     async def publish_track(
         self,
@@ -376,12 +493,9 @@ class RoomManager:
         room_id: str,
         track: MediaStreamTrack,
     ) -> None:
-        async with self.lock:
-            room = self._get_room(room_id)
-
-            affected = await room.publish_track(participant_id, track)
-
-            room.request_negotiation(affected)
+        room = await self._get_room(room_id)
+        affected = await room.publish_track(participant_id, track)
+        await room.request_negotiation(affected)
 
     async def unpublish_track(
         self,
@@ -389,15 +503,9 @@ class RoomManager:
         room_id: str,
         track_id: str,
     ) -> None:
-        async with self.lock:
-            room = self._get_room(room_id)
-
-            affected = await room.unpublish_track(
-                participant_id,
-                track_id,
-            )
-
-            room.request_negotiation(affected)
+        room = await self._get_room(room_id)
+        affected = await room.unpublish_track(participant_id, track_id)
+        await room.request_negotiation(affected)
 
     async def activate_participant_media(
         self,
@@ -405,20 +513,95 @@ class RoomManager:
         room_id: str,
         incoming_tracks: list[MediaStreamTrack],
     ) -> None:
-        async with self.lock:
-            room = self._get_room(room_id)
+        room = await self._get_room(room_id)
+        await room.activate_participant_media(participant_id, incoming_tracks)
 
-            await room.activate_participant_media(
-                participant_id,
-                incoming_tracks,
-            )
+    # Lifecycle
+
+    async def close_room(self, room_id: str) -> None:
+        async with self.lock:
+            room = self.rooms.pop(room_id, None)
+
+            if room is not None:
+                self._closing_rooms[room_id] = room
+            else:
+                room = self._closing_rooms.get(room_id)
+
+        if room is None:
+            return
+
+        try:
+            await room.close()
+        finally:
+            async with self.lock:
+                if self._closing_rooms.get(room_id) is room:
+                    del self._closing_rooms[room_id]
 
     async def close(self) -> None:
         async with self.lock:
-            rooms = list(self.rooms.values())
-            self.rooms.clear()
+            if self.closed:
+                wait_for_close = True
+                rooms: list[Room] = []
+            else:
+                wait_for_close = False
+                self.closed = True
+                rooms = [*self.rooms.values(), *self._closing_rooms.values()]
+                self.rooms.clear()
+                self._closing_rooms.clear()
 
+        if wait_for_close:
+            await self._close_complete.wait()
+            return
+
+        try:
             await asyncio.gather(
                 *(room.close() for room in rooms),
                 return_exceptions=True,
             )
+        finally:
+            self._close_complete.set()
+
+    # Registry helpers
+
+    async def _get_room(self, room_id: str) -> Room:
+        async with self.lock:
+            self._ensure_open()
+            room = self.rooms.get(room_id)
+
+        if room is None:
+            raise RoomError(RoomErrorCode.NOT_FOUND)
+
+        return room
+
+    def _ensure_open(self) -> None:
+        if self.closed:
+            raise RoomError(RoomErrorCode.MANAGER_CLOSED)
+
+
+async def _deliver_published_track(
+    callback: Callable[[str, str, MediaStreamTrack], Awaitable[None]],
+    publisher_id: str,
+    track_id: str,
+    relayed_track: MediaStreamTrack,
+) -> None:
+    try:
+        await callback(publisher_id, track_id, relayed_track)
+    except BaseException:
+        relayed_track.stop()
+        raise
+
+
+async def _await_all(*awaitables: Awaitable[None]) -> None:
+    if not awaitables:
+        return
+
+    results = await asyncio.gather(*awaitables, return_exceptions=True)
+
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+
+
+def _invoke_callbacks(callbacks: list[Callable[[], None]]) -> None:
+    for callback in callbacks:
+        callback()
