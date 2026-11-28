@@ -12,6 +12,10 @@ from typing import Callable, Awaitable
 from dataclasses import dataclass
 
 import asyncio
+import logging
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -101,7 +105,10 @@ class WebRTCSession:
 
         @self.pc.on("connectionstatechange")
         async def on_connectionstatechange():
-            print("WebRTC state:", self.pc.connectionState)
+            logger.info(
+                "WebRTC connection state changed",
+                extra={"connection_state": self.pc.connectionState},
+            )
 
             if self.closed:
                 return

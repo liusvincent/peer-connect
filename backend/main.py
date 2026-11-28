@@ -3,11 +3,15 @@ from aioquic.h3.connection import H3_ALPN
 from aioquic.asyncio import serve
 
 import asyncio
+import logging
 
 from webtransport import WebTransportProtocol
 from rooms import RoomManager
 
 import os
+
+
+logger = logging.getLogger(__name__)
 
 
 async def shutdown_server(server, protocols, room_manager: RoomManager) -> None:
@@ -21,12 +25,20 @@ async def shutdown_server(server, protocols, room_manager: RoomManager) -> None:
 
     for result in results:
         if isinstance(result, BaseException):
-            print(f"Protocol cleanup failed: {result}")
+            logger.error(
+                "Protocol cleanup failed",
+                exc_info=(type(result), result, result.__traceback__),
+            )
 
     await room_manager.close()
 
 
 async def main():
+    logging.basicConfig(
+        level=os.getenv("PEER_CONNECT_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
     host = os.getenv("PEER_CONNECT_HOST", "127.0.0.1")
     port = int(os.getenv("PEER_CONNECT_PORT", "4433"))
     cert_path = os.getenv("PEER_CONNECT_CERT_PATH", "cert.pem")
@@ -54,16 +66,16 @@ async def main():
         configuration=configuration,
         create_protocol=create_protocol,
     )
-    print(f"WebTransport Server Running on https://{host}:{port}/wt")
+    logger.info("WebTransport server running on https://%s:%s/wt", host, port)
 
     try:
         await asyncio.Event().wait()
     finally:
-        print("Shutting Down WebTransport Server...")
+        logger.info("Shutting down WebTransport server")
 
         await shutdown_server(server, protocols, room_manager)
 
-        print("WebTransport Server Ended")
+        logger.info("WebTransport server ended")
 
 
 if __name__ == "__main__":

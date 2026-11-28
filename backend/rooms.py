@@ -4,32 +4,15 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from enum import StrEnum
 from uuid import uuid4
 
 from aiortc import MediaStreamTrack
 from aiortc.contrib.media import MediaBlackhole, MediaRelay
 
+from errors import ApplicationError, ErrorCode
+
 
 logger = logging.getLogger(__name__)
-
-
-class RoomErrorCode(StrEnum):
-    CLOSED = "room-closed"
-    MANAGER_CLOSED = "room-manager-closed"
-    NOT_FOUND = "room-not-found"
-    PARTICIPANT_NOT_FOUND = "participant-not-found"
-    PARTICIPANT_ALREADY_JOINED = "participant-already-joined"
-
-
-class RoomError(Exception):
-    def __init__(
-        self,
-        code: RoomErrorCode,
-        detail: str | None = None,
-    ) -> None:
-        self.code = code
-        super().__init__(detail or code.value)
 
 
 @dataclass(slots=True)
@@ -121,7 +104,7 @@ class Room:
 
             participant = self.participants.pop(participant_id, None)
             if participant is None:
-                raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
+                raise ApplicationError(ErrorCode.PARTICIPANT_NOT_FOUND)
 
             self.media_participants.discard(participant_id)
 
@@ -178,10 +161,10 @@ class Room:
         self._ensure_open()
 
         if participant.room_id is not None:
-            raise RoomError(RoomErrorCode.PARTICIPANT_ALREADY_JOINED)
+            raise ApplicationError(ErrorCode.PARTICIPANT_ALREADY_JOINED)
 
         if participant.id in self.participants:
-            raise RoomError(RoomErrorCode.PARTICIPANT_ALREADY_JOINED)
+            raise ApplicationError(ErrorCode.PARTICIPANT_ALREADY_JOINED)
 
     # Media state
 
@@ -196,7 +179,7 @@ class Room:
 
                 participant = self.participants.get(participant_id)
                 if participant is None:
-                    raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
+                    raise ApplicationError(ErrorCode.PARTICIPANT_NOT_FOUND)
 
                 self.media_participants.add(participant_id)
                 existing_publications = list(self.publications.items())
@@ -243,7 +226,7 @@ class Room:
             self._ensure_open()
 
             if publisher_id not in self.participants:
-                raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
+                raise ApplicationError(ErrorCode.PARTICIPANT_NOT_FOUND)
 
             key = TrackKey(publisher_id, track.id)
             if key in self.publications:
@@ -461,7 +444,7 @@ class Room:
 
     def _ensure_open(self) -> None:
         if self.closed:
-            raise RoomError(RoomErrorCode.CLOSED)
+            raise ApplicationError(ErrorCode.ROOM_CLOSED)
 
 
 class RoomManager:
@@ -492,7 +475,7 @@ class RoomManager:
 
         if should_reject:
             await room.close()
-            raise RoomError(RoomErrorCode.MANAGER_CLOSED)
+            raise ApplicationError(ErrorCode.ROOM_MANAGER_CLOSED)
 
         return room
 
@@ -605,13 +588,13 @@ class RoomManager:
             room = self.rooms.get(room_id)
 
         if room is None:
-            raise RoomError(RoomErrorCode.NOT_FOUND)
+            raise ApplicationError(ErrorCode.ROOM_NOT_FOUND)
 
         return room
 
     def _ensure_open(self) -> None:
         if self.closed:
-            raise RoomError(RoomErrorCode.MANAGER_CLOSED)
+            raise ApplicationError(ErrorCode.ROOM_MANAGER_CLOSED)
 
 
 async def _deliver_published_track(

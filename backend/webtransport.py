@@ -9,8 +9,11 @@ from aioquic.h3.events import (
 from aioquic.quic.events import ProtocolNegotiated, ConnectionTerminated
 from aioquic.asyncio import QuicConnectionProtocol
 import asyncio
+import json
+import logging
 
-from rooms import RoomManager, RoomError
+from rooms import RoomManager
+from errors import ApplicationError, ErrorCode
 
 from pydantic import ValidationError
 from messages import (
@@ -33,11 +36,12 @@ from messages import (
     serialize_server_message,
 )
 
-from meeting import MeetingHandler, MeetingError
+from meeting import MeetingHandler
 
 from collections.abc import Callable, Awaitable
-import traceback
-import json
+
+
+logger = logging.getLogger(__name__)
 
 
 MAX_MESSAGE_SIZE_BYTES = 128 * 1024
@@ -135,9 +139,11 @@ class WebTransportSession:
                     await self.dispatch_message(message)
                 except asyncio.CancelledError:
                     raise
-                except Exception as err:
-                    print(f"Message handler failed: {err}")
-                    traceback.print_exc()
+                except Exception:
+                    logger.exception(
+                        "Message handler failed",
+                        extra={"session_id": self.session_id},
+                    )
 
                 if self.closed:
                     return
@@ -167,10 +173,13 @@ class WebTransportSession:
         try:
             message = parse_client_message(json.loads(raw_message))
         except (UnicodeDecodeError, json.JSONDecodeError, ValidationError):
-            self.send_message(MessageErrorResponse(message="invalid-message"))
+            self.send_message(MessageErrorResponse(code=ErrorCode.INVALID_MESSAGE))
             return
 
-        print(message.type)
+        logger.debug(
+            "Received client message",
+            extra={"session_id": self.session_id, "message_type": message.type},
+        )
 
         try:
             match message:
@@ -195,17 +204,25 @@ class WebTransportSession:
                     await self.meeting.handle_webrtc_ready()
                     return None
 
-        except (RoomError, MeetingError) as error:
+        except ApplicationError as error:
             return EventErrorResponse(
                 event_id=event.event_id,
-                message=error.code,
+                code=error.code,
+                detail=error.detail,
             )
 
         except Exception:
-            traceback.print_exc()
+            logger.exception(
+                "Unexpected client event failure",
+                extra={
+                    "session_id": self.session_id,
+                    "event_id": event.event_id,
+                    "event_type": event.type,
+                },
+            )
             return EventErrorResponse(
                 event_id=event.event_id,
-                message="internal-server-error",
+                code=ErrorCode.INTERNAL_SERVER_ERROR,
             )
 
     async def dispatch_request(self, request: ClientRequest) -> ServerResponse:
@@ -227,20 +244,29 @@ class WebTransportSession:
                 case _:
                     return RequestErrorResponse(
                         request_id=request.request_id,
-                        message=f"{request.type}-not-implemented",
+                        code=ErrorCode.REQUEST_NOT_IMPLEMENTED,
+                        detail=f"request type {request.type} is not implemented",
                     )
 
-        except (RoomError, MeetingError) as error:
+        except ApplicationError as error:
             return RequestErrorResponse(
                 request_id=request.request_id,
-                message=error.code,
+                code=error.code,
+                detail=error.detail,
             )
 
         except Exception:
-            traceback.print_exc()
+            logger.exception(
+                "Unexpected client request failure",
+                extra={
+                    "session_id": self.session_id,
+                    "request_id": request.request_id,
+                    "request_type": request.type,
+                },
+            )
             return RequestErrorResponse(
                 request_id=request.request_id,
-                message="internal-server-error",
+                code=ErrorCode.INTERNAL_SERVER_ERROR,
             )
 
     def send_message(self, message: ServerMessage) -> None:
@@ -294,9 +320,11 @@ class WebTransportSession:
 
             try:
                 await self.meeting.close()
-            except Exception as err:
-                print(f"Meeting cleanup failed: {err}")
-                traceback.print_exc()
+            except Exception:
+                logger.exception(
+                    "Meeting cleanup failed",
+                    extra={"session_id": self.session_id},
+                )
         finally:
             self._close_complete.set()
 
@@ -355,7 +383,13 @@ class WebTransportProtocol(QuicConnectionProtocol):
             self.heartbeat_task = self.spawn(self.heartbeat())
 
         if isinstance(event, ConnectionTerminated):
-            print("terminated:", event.error_code, event.reason_phrase)
+            logger.info(
+                "QUIC connection terminated",
+                extra={
+                    "error_code": event.error_code,
+                    "reason": event.reason_phrase,
+                },
+            )
             self.start_shutdown()
 
         if self.http is not None:
@@ -392,7 +426,10 @@ class WebTransportProtocol(QuicConnectionProtocol):
                     ],
                 )
 
-                print("WebTransport Session Created: ", event.stream_id)
+                logger.info(
+                    "WebTransport session created",
+                    extra={"session_id": event.stream_id},
+                )
 
             else:
                 self.http.send_headers(
@@ -420,8 +457,21 @@ class WebTransportProtocol(QuicConnectionProtocol):
 
         task = asyncio.create_task(coro)
         self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+        task.add_done_callback(self._task_finished)
         return task
+
+    def _task_finished(self, task: asyncio.Task) -> None:
+        self.tasks.discard(task)
+
+        if task.cancelled():
+            return
+
+        error = task.exception()
+        if error is not None:
+            logger.error(
+                "Protocol task failed",
+                exc_info=(type(error), error, error.__traceback__),
+            )
 
     def start_shutdown(self) -> None:
         if self.closed or self._shutdown_task is not None:
@@ -436,7 +486,10 @@ class WebTransportProtocol(QuicConnectionProtocol):
 
         error = task.exception()
         if error is not None:
-            print(f"Protocol cleanup failed: {error}")
+            logger.error(
+                "Protocol cleanup failed",
+                exc_info=(type(error), error, error.__traceback__),
+            )
 
     async def handle_webtransport_event(self, event) -> None:
         handler = self.handlers.get(event.session_id)
@@ -446,26 +499,41 @@ class WebTransportProtocol(QuicConnectionProtocol):
 
         try:
             await handler.handle_event(event)
-        except Exception as err:
-            print(f"WebTransport Session {event.session_id} Failed: {err}")
-
-            await self.close_handler(event.session_id)
-
-            handler.connection._quic.send_stream_data(
-                stream_id=event.stream_id,
-                data=b"",
-                end_stream=True,
+        except WebTransportInputError as error:
+            logger.warning(
+                "Rejected WebTransport session input",
+                extra={"session_id": event.session_id, "reason": str(error)},
             )
-
-            handler.transmit()
+            await self._close_failed_stream(handler, event)
+            return
+        except Exception:
+            logger.exception(
+                "WebTransport session failed",
+                extra={"session_id": event.session_id},
+            )
+            await self._close_failed_stream(handler, event)
             return
 
         if event.stream_ended:
             await handler.finish_input()
             await self.close_handler(event.session_id)
 
+    async def _close_failed_stream(
+        self,
+        handler: WebTransportSession,
+        event: WebTransportStreamDataReceived,
+    ) -> None:
+        await self.close_handler(event.session_id)
+
+        handler.connection._quic.send_stream_data(
+            stream_id=event.stream_id,
+            data=b"",
+            end_stream=True,
+        )
+        handler.transmit()
+
     async def close_handler(self, session_id: int) -> None:
-        print("Webtransport Session Ended", session_id)
+        logger.info("WebTransport session ended", extra={"session_id": session_id})
 
         handler = self.handlers.pop(session_id, None)
 
@@ -474,8 +542,11 @@ class WebTransportProtocol(QuicConnectionProtocol):
 
         try:
             await handler.close()
-        except Exception as err:
-            print(f"Handler {session_id} cleanup failed: {err}")
+        except Exception:
+            logger.exception(
+                "WebTransport handler cleanup failed",
+                extra={"session_id": session_id},
+            )
 
     async def shutdown(self) -> None:
         """Stop protocol work and release every application-owned resource."""

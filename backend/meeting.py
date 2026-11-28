@@ -16,17 +16,12 @@ from messages import (
 )
 
 from rooms import Participant, RoomManager, Room
+from errors import ApplicationError, ErrorCode
 from aiortc import MediaStreamTrack
 from webrtc import WebRTCSession
 from typing import Callable, Awaitable
 from uuid import uuid4
 from enum import StrEnum
-
-import traceback
-
-
-class MeetingError(Exception):
-    code = "meeting-error"
 
 
 class MeetingState(StrEnum):
@@ -35,36 +30,6 @@ class MeetingState(StrEnum):
     IN_ROOM = "in-room"
     MEDIA_ACTIVE = "media-active"
     CLOSED = "closed"
-
-
-class MeetingEnded(MeetingError):
-    code = "meeting-ended"
-
-
-class InvalidMeetingState(MeetingError):
-    code = "invalid-meeting-state"
-
-    def __init__(
-        self,
-        current: MeetingState,
-        allowed: tuple[MeetingState, ...],
-    ) -> None:
-        self.current = current
-        self.allowed = allowed
-        expected = ", ".join(state.value for state in allowed)
-        super().__init__(f"expected {expected}; current state is {current.value}")
-
-
-class UserNotCreated(MeetingError):
-    code = "user-not-created"
-
-
-class UserNotInRoom(MeetingError):
-    code = "user-not-in-room"
-
-
-class WebRTCUnavailable(MeetingError):
-    code = "webrtc-unavailable"
 
 
 class MeetingHandler:
@@ -94,14 +59,18 @@ class MeetingHandler:
 
     def _require_state(self, *allowed: MeetingState) -> None:
         if self.closed:
-            raise MeetingEnded()
+            raise ApplicationError(ErrorCode.MEETING_ENDED)
 
         if self.state not in allowed:
-            raise InvalidMeetingState(self.state, allowed)
+            expected = ", ".join(state.value for state in allowed)
+            raise ApplicationError(
+                ErrorCode.INVALID_MEETING_STATE,
+                detail=f"expected {expected}; current state is {self.state.value}",
+            )
 
     def _is_open(self) -> None:
         if self.closed:
-            raise MeetingEnded()
+            raise ApplicationError(ErrorCode.MEETING_ENDED)
 
     def _require_participant(self) -> Participant:
         self._is_open()
@@ -109,7 +78,7 @@ class MeetingHandler:
         participant = self.participant
 
         if participant is None:
-            raise UserNotCreated()
+            raise ApplicationError(ErrorCode.USER_NOT_CREATED)
 
         return participant
 
@@ -117,7 +86,7 @@ class MeetingHandler:
         participant = self._require_participant()
 
         if participant.room_id is None:
-            raise UserNotInRoom()
+            raise ApplicationError(ErrorCode.USER_NOT_IN_ROOM)
 
         return participant, participant.room_id
 
@@ -144,9 +113,7 @@ class MeetingHandler:
 
         try:
             answer_sdp, outgoing_media = await self.webrtc.handle_offer(request.sdp)
-        except Exception as err:
-            print(f"WebRTC offer failed: {type(err).__name__}: {err}")
-            traceback.print_exc()
+        except Exception:
             await self.close()
             raise
 
@@ -290,7 +257,7 @@ class MeetingHandler:
             or webrtc.closed
             or webrtc.pc.connectionState in ("failed", "closed")
         ):
-            raise WebRTCUnavailable()
+            raise ApplicationError(ErrorCode.WEBRTC_UNAVAILABLE)
 
         return webrtc
 

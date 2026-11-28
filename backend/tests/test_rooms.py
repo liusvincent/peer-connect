@@ -4,11 +4,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import rooms as rooms_module
+from errors import ApplicationError, ErrorCode
 from rooms import (
     Participant,
     Room,
-    RoomError,
-    RoomErrorCode,
     RoomManager,
     TrackKey,
     TrackPublication,
@@ -75,10 +74,10 @@ class TestRoomState:
 
         await first_room.add_participant(participant)
 
-        with pytest.raises(RoomError) as error:
+        with pytest.raises(ApplicationError) as error:
             await second_room.add_participant(participant)
 
-        assert error.value.code is RoomErrorCode.PARTICIPANT_ALREADY_JOINED
+        assert error.value.code is ErrorCode.PARTICIPANT_ALREADY_JOINED
 
     @pytest.mark.asyncio
     async def test_last_participant_marks_room_closed(self):
@@ -95,10 +94,10 @@ class TestRoomState:
         assert room.closed is True
         assert participant.room_id is None
 
-        with pytest.raises(RoomError) as error:
+        with pytest.raises(ApplicationError) as error:
             await room.add_participant(Participant(id="user-2", name="Bob"))
 
-        assert error.value.code is RoomErrorCode.CLOSED
+        assert error.value.code is ErrorCode.ROOM_CLOSED
 
 
 class TestRoomCallbacks:
@@ -476,7 +475,7 @@ class TestRoomManagerConcurrency:
         manager = RoomManager()
         await manager.close()
 
-        with pytest.raises(RoomError) as error:
+        with pytest.raises(ApplicationError) as error:
             await manager.create_room(Participant(id="user-1", name="Alice"))
 
-        assert error.value.code is RoomErrorCode.MANAGER_CLOSED
+        assert error.value.code is ErrorCode.ROOM_MANAGER_CLOSED

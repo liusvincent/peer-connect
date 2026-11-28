@@ -11,7 +11,8 @@ from aioquic.h3.events import (
 from aioquic.quic.events import ConnectionTerminated
 
 import webtransport
-from meeting import MeetingState, UserNotCreated
+from errors import ApplicationError, ErrorCode
+from meeting import MeetingState
 from messages import (
     CreateRoomRequest,
     CreateUserRequest,
@@ -242,7 +243,7 @@ class TestWebTransportSessionLifecycle:
         operations = []
         response = RequestErrorResponse(
             request_id="request-1",
-            message="meeting-ended",
+            code=ErrorCode.MEETING_ENDED,
         )
 
         session.dispatch_request = AsyncMock(return_value=response)
@@ -267,7 +268,7 @@ class TestWebTransportSessionLifecycle:
     async def test_open_meeting_does_not_request_termination(self, session):
         response = RequestErrorResponse(
             request_id="request-1",
-            message="recoverable-error",
+            code=ErrorCode.INVALID_MEETING_STATE,
         )
         session.dispatch_request = AsyncMock(return_value=response)
         session.send_message = MagicMock()
@@ -379,6 +380,17 @@ class TestWebTransportSessionBuffer:
 
 class TestWebTransportSessionDispatch:
     @pytest.mark.asyncio
+    async def test_invalid_message_returns_structured_error(self, session):
+        session.send_message = MagicMock()
+
+        await session.dispatch_message(b"not-json")
+
+        error = session.send_message.call_args.args[0]
+        assert error.type == "message-error"
+        assert error.code is ErrorCode.INVALID_MESSAGE
+        assert error.detail is None
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("client_request", "handler_name"),
         [
@@ -424,7 +436,7 @@ class TestWebTransportSessionDispatch:
     ):
         expected = RequestErrorResponse(
             request_id=client_request.request_id,
-            message="test-response",
+            code=ErrorCode.REQUEST_NOT_IMPLEMENTED,
         )
         handler = AsyncMock(return_value=expected)
         setattr(session.meeting, handler_name, handler)
@@ -467,14 +479,20 @@ class TestWebTransportSessionDispatch:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("error", "message"),
+        ("error", "code"),
         [
-            (UserNotCreated(), "user-not-created"),
-            (RuntimeError("unexpected failure"), "internal-server-error"),
+            (
+                ApplicationError(ErrorCode.USER_NOT_CREATED),
+                ErrorCode.USER_NOT_CREATED,
+            ),
+            (
+                RuntimeError("unexpected failure"),
+                ErrorCode.INTERNAL_SERVER_ERROR,
+            ),
         ],
-        ids=["meeting-error", "unexpected-error"],
+        ids=["application-error", "unexpected-error"],
     )
-    async def test_request_errors_are_converted(self, session, error, message):
+    async def test_request_errors_are_converted(self, session, error, code):
         session.meeting.handle_create_room = AsyncMock(side_effect=error)
         request = CreateRoomRequest(
             type="create-room",
@@ -485,18 +503,40 @@ class TestWebTransportSessionDispatch:
 
         assert response.type == "request-error"
         assert response.request_id == "request-1"
-        assert response.message == message
+        assert response.code is code
+
+    @pytest.mark.asyncio
+    async def test_application_error_detail_is_returned(self, session):
+        session.meeting.handle_create_room = AsyncMock(
+            side_effect=ApplicationError(
+                ErrorCode.INVALID_MEETING_STATE,
+                detail="current state is connected",
+            )
+        )
+
+        response = await session.dispatch_request(
+            CreateRoomRequest(type="create-room", request_id="request-1")
+        )
+
+        assert response.code is ErrorCode.INVALID_MEETING_STATE
+        assert response.detail == "current state is connected"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("error", "message"),
+        ("error", "code"),
         [
-            (UserNotCreated(), "user-not-created"),
-            (RuntimeError("unexpected failure"), "internal-server-error"),
+            (
+                ApplicationError(ErrorCode.USER_NOT_CREATED),
+                ErrorCode.USER_NOT_CREATED,
+            ),
+            (
+                RuntimeError("unexpected failure"),
+                ErrorCode.INTERNAL_SERVER_ERROR,
+            ),
         ],
-        ids=["meeting-error", "unexpected-error"],
+        ids=["application-error", "unexpected-error"],
     )
-    async def test_event_errors_are_converted(self, session, error, message):
+    async def test_event_errors_are_converted(self, session, error, code):
         session.meeting.handle_webrtc_ready = AsyncMock(side_effect=error)
 
         response = await session.dispatch_event(WebRTCReady(event_id="event-1"))
@@ -504,7 +544,7 @@ class TestWebTransportSessionDispatch:
         assert response is not None
         assert response.type == "event-error"
         assert response.event_id == "event-1"
-        assert response.message == message
+        assert response.code is code
 
 
 class TestWebTransportProtocolConnect:

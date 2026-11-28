@@ -1,14 +1,15 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
-from meeting import InvalidMeetingState, MeetingHandler, MeetingState
+from errors import ApplicationError, ErrorCode
+from meeting import MeetingHandler, MeetingState
 from messages import (
     CreateRoomRequest,
     CreateUserRequest,
     JoinRoomRequest,
     WebRTCOfferRequest,
 )
-from rooms import Participant, Room, RoomError, RoomErrorCode, RoomManager
+from rooms import Participant, Room, RoomManager
 from webrtc import WebRTCSession
 
 
@@ -160,7 +161,7 @@ class TestWebRTCOffers:
         handler.participant = make_participant(room_id=None)
         handler.state = MeetingState.IDENTIFIED
 
-        with pytest.raises(InvalidMeetingState):
+        with pytest.raises(ApplicationError) as error:
             await handler.handle_webrtc_offer(
                 WebRTCOfferRequest(
                     type="webrtc-offer",
@@ -169,6 +170,7 @@ class TestWebRTCOffers:
                 )
             )
 
+        assert error.value.code is ErrorCode.INVALID_MEETING_STATE
         assert handler.webrtc is None
 
     @pytest.mark.asyncio
@@ -223,8 +225,10 @@ class TestMediaActivation:
         handler.participant = make_participant(room_id=None)
         handler.state = MeetingState.IDENTIFIED
 
-        with pytest.raises(InvalidMeetingState):
+        with pytest.raises(ApplicationError) as error:
             await handler.handle_webrtc_ready()
+
+        assert error.value.code is ErrorCode.INVALID_MEETING_STATE
 
 
 class TestRoomRequests:
@@ -252,9 +256,10 @@ class TestRoomRequests:
             request_id="request-1",
         )
 
-        with pytest.raises(InvalidMeetingState):
+        with pytest.raises(ApplicationError) as error:
             await handler.handle_create_room(request)
 
+        assert error.value.code is ErrorCode.INVALID_MEETING_STATE
         assert handler.state is MeetingState.CONNECTED
         assert handler.closed is False
 
@@ -283,7 +288,9 @@ class TestRoomRequests:
         handler.participant = make_participant(room_id=None)
         handler.state = MeetingState.IDENTIFIED
 
-        handler.room_manager.join_room.side_effect = RoomError(RoomErrorCode.NOT_FOUND)
+        handler.room_manager.join_room.side_effect = ApplicationError(
+            ErrorCode.ROOM_NOT_FOUND
+        )
 
         request = JoinRoomRequest(
             type="join-room",
@@ -291,10 +298,10 @@ class TestRoomRequests:
             room_id="invalid",
         )
 
-        with pytest.raises(RoomError) as error:
+        with pytest.raises(ApplicationError) as error:
             await handler.handle_join_room(request)
 
-        assert error.value.code is RoomErrorCode.NOT_FOUND
+        assert error.value.code is ErrorCode.ROOM_NOT_FOUND
 
         handler.room_manager.join_room.assert_awaited_once_with(
             handler.participant,
