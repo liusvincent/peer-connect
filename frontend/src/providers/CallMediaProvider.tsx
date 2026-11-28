@@ -8,6 +8,7 @@ import type {
 
 import { useWebTransport } from "../hooks/useWebTransport";
 import { useLocalMedia } from "../hooks/useLocalMedia";
+import type { MediaInfo } from "../types/models";
 
 import {
   type CallMediaStatus,
@@ -35,13 +36,22 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
   const sessionRef = useRef<WebRTCSession | null>(null);
   const startPromiseRef = useRef<Promise<WebRTCSession> | null>(null);
 
-  const remoteByMidRef = useRef<Map<string, RemoteSubscription>>(new Map());
+  const subscriptionsByMidRef = useRef<Map<string, RemoteSubscription>>(
+    new Map(),
+  );
+  const receiverTracksByMidRef = useRef<Map<string, MediaStreamTrack>>(
+    new Map(),
+  );
 
   useEffect(() => {
+    const subscriptionsByMid = subscriptionsByMidRef.current;
+    const receiverTracksByMid = receiverTracksByMidRef.current;
+
     return () => {
       sessionRef.current?.close();
       sessionRef.current = null;
-      remoteByMidRef.current.clear();
+      subscriptionsByMid.clear();
+      receiverTracksByMid.clear();
     };
   }, []);
 
@@ -113,17 +123,7 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
 
       const answer = await transport.request(message);
 
-      remoteByMidRef.current = new Map(
-        answer.media_info.map((item) => [
-          item.mid,
-          {
-            participantId: item.participant_id,
-            trackId: item.track_id,
-            kind: item.kind,
-            track: null,
-          },
-        ]),
-      );
+      subscriptionsByMidRef.current = createSubscriptionMap(answer.media_info);
 
       await session.applyAnswer(answer.sdp);
 
@@ -147,7 +147,8 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
     const session = sessionRef.current;
     if (sessionRef.current === session) {
       sessionRef.current = null;
-      remoteByMidRef.current.clear();
+      subscriptionsByMidRef.current.clear();
+      receiverTracksByMidRef.current.clear();
       startPromiseRef.current = null;
 
       setStatus("idle");
@@ -161,30 +162,39 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
   function handleRemoteTrack(media: RemoteTrackInfo): void {
     if (!media.mid) return;
 
-    const subscription = remoteByMidRef.current.get(media.mid);
-    if (!subscription) return;
-
     const mid = media.mid;
     const track = media.track;
+    const previousTrack = receiverTracksByMidRef.current.get(mid);
+    const subscription = subscriptionsByMidRef.current.get(mid);
 
-    subscription.track = track;
+    if (previousTrack && previousTrack !== track && subscription) {
+      removeRemoteTrack(subscription.participantId, previousTrack);
+    }
+
+    receiverTracksByMidRef.current.set(mid, track);
 
     track.addEventListener(
       "ended",
       () => {
-        const current = remoteByMidRef.current.get(mid);
+        if (receiverTracksByMidRef.current.get(mid) !== track) {
+          return;
+        }
 
-        if (current?.track === track) {
-          current.track = null;
+        receiverTracksByMidRef.current.delete(mid);
+        const current = subscriptionsByMidRef.current.get(mid);
+
+        if (current) {
           removeRemoteTrack(current.participantId, track);
         }
       },
       { once: true },
     );
 
-    setRemoteMedia((current) =>
-      addTrackToParticipant(current, subscription.participantId, media.track),
-    );
+    if (subscription) {
+      setRemoteMedia((current) =>
+        addTrackToParticipant(current, subscription.participantId, track),
+      );
+    }
   }
 
   function addTrackToParticipant(
@@ -262,7 +272,8 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
     }
 
     sessionRef.current = null;
-    remoteByMidRef.current.clear();
+    subscriptionsByMidRef.current.clear();
+    receiverTracksByMidRef.current.clear();
     session.close();
 
     setStatus("error");
@@ -276,7 +287,8 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
     }
 
     sessionRef.current = null;
-    remoteByMidRef.current.clear();
+    subscriptionsByMidRef.current.clear();
+    receiverTracksByMidRef.current.clear();
 
     setStatus("idle");
     setConnectionState(null);
@@ -311,84 +323,66 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
 
       const answer = await transport.request(message);
 
-      const previous = remoteByMidRef.current;
+      const previousSubscriptions = subscriptionsByMidRef.current;
+      const nextSubscriptions = createSubscriptionMap(answer.media_info);
 
-      const previousByKey = new Map(
-        [...previous.values()].map((subscription) => [
-          `${subscription.participantId}:${subscription.trackId}`,
-          subscription,
-        ]),
-      );
+      for (const [mid, previous] of previousSubscriptions) {
+        const next = nextSubscriptions.get(mid);
+        const track = receiverTracksByMidRef.current.get(mid);
 
-      const activeKeys = new Set(
-        answer.media_info.map(
-          (item) => `${item.participant_id}:${item.track_id}`,
-        ),
-      );
-
-      for (const [key, subscription] of previousByKey) {
-        if (!activeKeys.has(key) && subscription.track) {
-          removeRemoteTrack(subscription.participantId, subscription.track);
+        if (track && !sameSubscription(previous, next)) {
+          removeRemoteTrack(previous.participantId, track);
         }
       }
 
-      const reassignedTracks: Array<{
-        participantId: string;
-        track: MediaStreamTrack;
-      }> = [];
-
-      remoteByMidRef.current = new Map(
-        answer.media_info.map((item) => {
-          const key = `${item.participant_id}:${item.track_id}`;
-
-          const existingByKey = previousByKey.get(key);
-          const existingByMid = previous.get(item.mid);
-
-          const track = existingByKey?.track ?? existingByMid?.track ?? null;
-
-          // The MID/receiver survived but now belongs to another participant.
-          if (
-            track &&
-            existingByMid &&
-            existingByMid.participantId !== item.participant_id
-          ) {
-            reassignedTracks.push({
-              participantId: item.participant_id,
-              track,
-            });
-          }
-
-          return [
-            item.mid,
-            {
-              participantId: item.participant_id,
-              trackId: item.track_id,
-              kind: item.kind,
-              track,
-            },
-          ];
-        }),
-      );
+      subscriptionsByMidRef.current = nextSubscriptions;
 
       await session.applyAnswer(answer.sdp);
 
-      if (reassignedTracks.length > 0) {
-        setRemoteMedia((current) =>
-          reassignedTracks.reduce(
-            (next, reassigned) =>
-              addTrackToParticipant(
-                next,
-                reassigned.participantId,
-                reassigned.track,
-              ),
-            current,
-          ),
-        );
+      for (const [mid, next] of nextSubscriptions) {
+        const previous = previousSubscriptions.get(mid);
+        const track = receiverTracksByMidRef.current.get(mid);
+
+        if (track && !sameSubscription(previous, next)) {
+          setRemoteMedia((current) =>
+            addTrackToParticipant(current, next.participantId, track),
+          );
+        }
       }
     } catch (err) {
       stop();
       throw err;
     }
+  }
+
+  function createSubscriptionMap(
+    media: MediaInfo[],
+  ): Map<string, RemoteSubscription> {
+    return new Map(
+      media.map((item) => [
+        item.mid,
+        {
+          participantId: item.participant_id,
+          trackId: item.track_id,
+          kind: item.kind,
+        },
+      ]),
+    );
+  }
+
+  function sameSubscription(
+    left: RemoteSubscription | undefined,
+    right: RemoteSubscription | undefined,
+  ): boolean {
+    if (!left || !right) {
+      return left === right;
+    }
+
+    return (
+      left.participantId === right.participantId &&
+      left.trackId === right.trackId &&
+      left.kind === right.kind
+    );
   }
 
   return (

@@ -74,76 +74,25 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     localStreamAdded = true;
   }
 
-  type RecvSlot = {
-    transceiver: RTCRtpTransceiver;
-    kind: "audio" | "video";
-    subscriptionKey: string | null;
-  }
-
-  const recvSlots: RecvSlot[] = [];
-  const activeByKey = new Map<string, RecvSlot>();
-
-  function releaseSlot(key: string): void {
-    const slot = activeByKey.get(key);
-    if (!slot) return;
-
-    slot.transceiver.direction = "inactive"
-    slot.subscriptionKey = null;
-    activeByKey.delete(key);
-  }
-
-  function acquireSlot(key: string, kind: "audio" | "video"): RecvSlot {
-    const existing = activeByKey.get(key);
-    if (existing) return existing;
-
-    let slot = recvSlots.find(
-      (candidate) => 
-        candidate.subscriptionKey === null && 
-        candidate.kind === kind
-    );
-
-    if (!slot) {
-      slot = {
-        transceiver: pc.addTransceiver(kind, {
-          direction: "recvonly",
-        }),
-        kind,
-        subscriptionKey: null,
-      };
-
-      recvSlots.push(slot);
-    } else {
-      slot.transceiver.direction = "recvonly";
-    }
-
-    slot.subscriptionKey = key;
-    activeByKey.set(key, slot);
-
-    return slot;
-  }
-
   function handleReceivingTransceivers(media: MediaHint[]): void {
     if (closed) {
       throw new Error("WebRTC session has already closed");
     }
 
-    const desiredByKey = new Map(
-      media.map((item) => [
-        `${item.participant_id}:${item.track_id}`, 
-        item,
-      ]),
-    );
+    for (const kind of ["audio", "video"] as const) {
+      const desiredCapacity = media.filter((item) => item.kind === kind).length;
+      const availableCapacity = pc
+        .getTransceivers()
+        .filter(
+          (transceiver) =>
+            transceiver.receiver.track.kind === kind &&
+            (transceiver.direction === "recvonly" ||
+              transceiver.direction === "sendrecv"),
+        ).length;
 
-    // Release slots to be reused
-    for (const key of [...activeByKey.keys()]) {
-      if (!desiredByKey.has(key)) {
-        releaseSlot(key);
+      for (let index = availableCapacity; index < desiredCapacity; index += 1) {
+        pc.addTransceiver(kind, { direction: "recvonly" });
       }
-    }
-
-    // Reuse slots or allocate new ones
-    for (const [key, item] of desiredByKey) {
-      acquireSlot(key, item.kind);
     }
   }
 

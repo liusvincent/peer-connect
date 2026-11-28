@@ -17,7 +17,6 @@ export type RemoteSubscription = {
   participantId: string;
   trackId: string;
   kind: "audio" | "video";
-  track: MediaStreamTrack | null;
 }
 
 type CallMediaContextValue = {
