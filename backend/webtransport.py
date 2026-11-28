@@ -39,6 +39,14 @@ import traceback
 import json
 
 
+MAX_MESSAGE_SIZE_BYTES = 128 * 1024
+MAX_QUEUED_MESSAGES = 32
+
+
+class WebTransportInputError(Exception):
+    pass
+
+
 class WebTransportSession:
     """WebTransport Session Handler:
     Handles webtransport events, requests from the client
@@ -69,7 +77,10 @@ class WebTransportSession:
         # message handling
         self.event_lock = asyncio.Lock()
         self.buffer = b""
-        self.message_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        # Reserve one additional slot for the normal end-of-input sentinel.
+        self.message_queue: asyncio.Queue[bytes | None] = asyncio.Queue(
+            maxsize=MAX_QUEUED_MESSAGES + 1
+        )
         self.message_worker: asyncio.Task[None] | None = asyncio.create_task(
             self.process_messages()
         )
@@ -92,13 +103,23 @@ class WebTransportSession:
                     f"expected control stream {self.control_stream_id}"
                 )
 
-            self.buffer += event.data
+            data = self.buffer + event.data
+            parts = data.split(b"\n")
+            trailing_data = parts.pop()
+            messages = [message for message in parts if message]
 
-            while b"\n" in self.buffer:
-                message, self.buffer = self.buffer.split(b"\n", 1)
+            if len(trailing_data) > MAX_MESSAGE_SIZE_BYTES or any(
+                len(message) > MAX_MESSAGE_SIZE_BYTES for message in messages
+            ):
+                raise WebTransportInputError("message-too-large")
 
-                if message:
-                    self.message_queue.put_nowait(message)
+            if self.message_queue.qsize() + len(messages) > MAX_QUEUED_MESSAGES:
+                raise WebTransportInputError("message-queue-full")
+
+            self.buffer = trailing_data
+
+            for message in messages:
+                self.message_queue.put_nowait(message)
 
     async def process_messages(self) -> None:
         """Process messages sequentially until input ends or the session closes."""

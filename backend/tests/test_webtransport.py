@@ -23,7 +23,13 @@ from messages import (
     WebRTCReady,
 )
 from rooms import RoomManager
-from webtransport import WebTransportProtocol, WebTransportSession
+from webtransport import (
+    MAX_MESSAGE_SIZE_BYTES,
+    MAX_QUEUED_MESSAGES,
+    WebTransportInputError,
+    WebTransportProtocol,
+    WebTransportSession,
+)
 
 
 def stream_event(
@@ -320,6 +326,55 @@ class TestWebTransportSessionBuffer:
         assert session.message_queue.get_nowait() == b"message"
         assert session.message_queue.empty()
         assert session.buffer == b""
+
+    @pytest.mark.asyncio
+    async def test_accepts_partial_message_at_size_limit(self, session):
+        message = b"x" * MAX_MESSAGE_SIZE_BYTES
+
+        await session.handle_event(stream_event(message))
+
+        assert session.buffer == message
+        assert session.message_queue.empty()
+
+    @pytest.mark.asyncio
+    async def test_rejects_oversized_partial_message(self, session):
+        message = b"x" * (MAX_MESSAGE_SIZE_BYTES + 1)
+
+        with pytest.raises(WebTransportInputError, match="message-too-large"):
+            await session.handle_event(stream_event(message))
+
+        assert session.buffer == b""
+        assert session.message_queue.empty()
+
+    @pytest.mark.asyncio
+    async def test_rejects_oversized_complete_message_atomically(self, session):
+        oversized = b"x" * (MAX_MESSAGE_SIZE_BYTES + 1)
+
+        with pytest.raises(WebTransportInputError, match="message-too-large"):
+            await session.handle_event(stream_event(b"valid\n" + oversized + b"\n"))
+
+        assert session.buffer == b""
+        assert session.message_queue.empty()
+
+    @pytest.mark.asyncio
+    async def test_rejects_message_when_queue_is_full(self, session):
+        await session.handle_event(stream_event(b"message\n" * MAX_QUEUED_MESSAGES))
+
+        with pytest.raises(WebTransportInputError, match="message-queue-full"):
+            await session.handle_event(stream_event(b"one-too-many\n"))
+
+        assert session.message_queue.qsize() == MAX_QUEUED_MESSAGES
+
+    @pytest.mark.asyncio
+    async def test_rejects_batch_that_exceeds_remaining_queue_capacity(self, session):
+        await session.handle_event(
+            stream_event(b"existing\n" * (MAX_QUEUED_MESSAGES - 1))
+        )
+
+        with pytest.raises(WebTransportInputError, match="message-queue-full"):
+            await session.handle_event(stream_event(b"first\nsecond\n"))
+
+        assert session.message_queue.qsize() == MAX_QUEUED_MESSAGES - 1
 
 
 class TestWebTransportSessionDispatch:
