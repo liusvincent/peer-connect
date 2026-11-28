@@ -3,6 +3,7 @@ from aiortc import (
     RTCSessionDescription,
     MediaStreamTrack,
     RTCRtpSender,
+    RTCRtpTransceiver,
     RTCConfiguration,
     RTCIceServer,
 )
@@ -25,6 +26,32 @@ class OutgoingMediaInfo(OutgoingMediaHint):
     mid: str
 
 
+@dataclass(slots=True)
+class TrackSubscription:
+    publisher_id: str
+    track_id: str
+    track: MediaStreamTrack
+    sender: RTCRtpSender
+    transceiver: RTCRtpTransceiver
+    closed: bool = False
+
+    def close(self) -> None:
+        if self.closed:
+            return
+
+        self.closed = True
+
+        try:
+            self.sender.replaceTrack(None)
+
+            if self.transceiver.direction == "sendrecv":
+                self.transceiver.direction = "recvonly"
+            elif self.transceiver.direction == "sendonly":
+                self.transceiver.direction = "inactive"
+        finally:
+            self.track.stop()
+
+
 class WebRTCSession:
     def __init__(
         self,
@@ -45,7 +72,7 @@ class WebRTCSession:
         # handles local tracks
         self.incoming_tracks: dict[str, MediaStreamTrack] = {}
         # handles remote tracks
-        self.outgoing_senders: dict[tuple[str, str], RTCRtpSender] = {}
+        self.outgoing_subscriptions: dict[tuple[str, str], TrackSubscription] = {}
 
         self.closed = False
         self.negotiation_lock = asyncio.Lock()
@@ -107,18 +134,46 @@ class WebRTCSession:
         track: MediaStreamTrack,
     ) -> bool:
         """Attach another participant's track
-        affects outgoing_senders
+        affects outgoing_subscriptions
         """
         async with self.negotiation_lock:
             if self.closed:
+                track.stop()
                 raise RuntimeError("WebRTC session is closed")
 
             key = (publisher_id, track_id)
 
-            if key in self.outgoing_senders:
+            if key in self.outgoing_subscriptions:
+                track.stop()
                 return False
 
-            self.outgoing_senders[key] = self.pc.addTrack(track)
+            try:
+                sender = self.pc.addTrack(track)
+            except BaseException:
+                track.stop()
+                raise
+
+            transceiver = next(
+                (
+                    transceiver
+                    for transceiver in self.pc.getTransceivers()
+                    if transceiver.sender is sender
+                ),
+                None,
+            )
+
+            if transceiver is None:
+                sender.replaceTrack(None)
+                track.stop()
+                raise RuntimeError("WebRTC sender has no transceiver")
+
+            self.outgoing_subscriptions[key] = TrackSubscription(
+                publisher_id=publisher_id,
+                track_id=track_id,
+                track=track,
+                sender=sender,
+                transceiver=transceiver,
+            )
             return True
 
     async def remove_remote_participant_track(
@@ -131,25 +186,12 @@ class WebRTCSession:
                 raise RuntimeError("WebRTC session is closed")
 
             key = (publisher_id, track_id)
-            sender = self.outgoing_senders.pop(key, None)
+            subscription = self.outgoing_subscriptions.pop(key, None)
 
-            if sender is None:
+            if subscription is None:
                 return False
 
-            old_relayed_track = sender.track
-            sender.replaceTrack(None)
-
-            for transceiver in self.pc.getTransceivers():
-                if transceiver.sender is sender:
-                    if transceiver.direction == "sendrecv":
-                        transceiver.direction = "recvonly"
-                    elif transceiver.direction == "sendonly":
-                        transceiver.direction = "inactive"
-                    break
-
-            if old_relayed_track is not None:
-                old_relayed_track.stop()
-
+            subscription.close()
             return True
 
     async def close(self) -> None:
@@ -160,34 +202,33 @@ class WebRTCSession:
             self.closed = True
 
             self.incoming_tracks.clear()
-            self.outgoing_senders.clear()
+
+            subscriptions = list(self.outgoing_subscriptions.values())
+            self.outgoing_subscriptions.clear()
+
+            for subscription in subscriptions:
+                subscription.close()
 
             await self.pc.close()
 
     def _get_outgoing_media(self) -> list[OutgoingMediaInfo]:
-        transceiver_by_sender = {
-            id(transceiver.sender): transceiver
-            for transceiver in self.pc.getTransceivers()
-        }
-
         media = []
 
-        for (participant_id, track_id), sender in self.outgoing_senders.items():
-            track = sender.track
-            if track is None:
+        for subscription in self.outgoing_subscriptions.values():
+            if subscription.closed:
                 continue
 
-            transceiver = transceiver_by_sender.get(id(sender))
+            mid = subscription.transceiver.mid
 
-            if transceiver is None or transceiver.mid is None:
+            if mid is None:
                 continue
 
             media.append(
                 OutgoingMediaInfo(
-                    mid=transceiver.mid,
-                    participant_id=participant_id,
-                    track_id=track_id,
-                    kind=track.kind,
+                    mid=mid,
+                    participant_id=subscription.publisher_id,
+                    track_id=subscription.track_id,
+                    kind=subscription.track.kind,
                 )
             )
 
@@ -196,17 +237,15 @@ class WebRTCSession:
     def _get_media_hints(self) -> list[OutgoingMediaHint]:
         hints = []
 
-        for (participant_id, track_id), sender in self.outgoing_senders.items():
-            track = sender.track
-
-            if track is None:
+        for subscription in self.outgoing_subscriptions.values():
+            if subscription.closed:
                 continue
 
             hints.append(
                 OutgoingMediaHint(
-                    participant_id=participant_id,
-                    track_id=track_id,
-                    kind=track.kind,
+                    participant_id=subscription.publisher_id,
+                    track_id=subscription.track_id,
+                    kind=subscription.track.kind,
                 )
             )
 
