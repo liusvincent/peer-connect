@@ -62,14 +62,16 @@ class WebRTCSession:
         publish_track: Callable[[MediaStreamTrack], Awaitable[None]],
         unpublish_track: Callable[[str], Awaitable[None]],
         on_terminate: Callable[[], Awaitable[None]],
+        configuration: RTCConfiguration | None = None,
     ) -> None:
-        configuration = RTCConfiguration(
-            iceServers=[
-                RTCIceServer(
-                    urls=["stun:stun.l.google.com:19302"],
-                ),
-            ],
-        )
+        if configuration is None:
+            configuration = RTCConfiguration(
+                iceServers=[
+                    RTCIceServer(
+                        urls=["stun:stun.l.google.com:19302"],
+                    ),
+                ],
+            )
 
         self.pc = RTCPeerConnection(configuration=configuration)
 

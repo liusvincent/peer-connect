@@ -1,7 +1,14 @@
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
-from aiortc import MediaStreamTrack
+from aiortc import (
+    MediaStreamTrack,
+    RTCPeerConnection,
+    RTCConfiguration,
+    RTCSessionDescription,
+    VideoStreamTrack,
+)
 
 from webrtc import WebRTCSession
 
@@ -137,3 +144,67 @@ class TestTrackSubscriptionLifecycle:
             )
 
         assert track.readyState == "ended"
+
+
+@pytest.mark.asyncio
+async def test_real_peer_connection_exchanges_video_tracks():
+    configuration = RTCConfiguration(iceServers=[])
+    published_tracks: asyncio.Queue[MediaStreamTrack] = asyncio.Queue()
+    client_tracks: asyncio.Queue[MediaStreamTrack] = asyncio.Queue()
+
+    async def publish_track(track: MediaStreamTrack) -> None:
+        await published_tracks.put(track)
+
+    session = WebRTCSession(
+        publish_track=publish_track,
+        unpublish_track=AsyncMock(),
+        on_terminate=AsyncMock(),
+        configuration=configuration,
+    )
+    client = RTCPeerConnection(configuration=configuration)
+    client_video = VideoStreamTrack()
+    subscribed_video = VideoStreamTrack()
+
+    @client.on("track")
+    def on_track(track: MediaStreamTrack) -> None:
+        client_tracks.put_nowait(track)
+
+    try:
+        client.addTrack(client_video)
+        await session.add_remote_participant_track(
+            publisher_id="participant-2",
+            track_id="camera-2",
+            track=subscribed_video,
+        )
+
+        offer = await client.createOffer()
+        await client.setLocalDescription(offer)
+
+        answer_sdp, outgoing_media = await session.handle_offer(
+            client.localDescription.sdp
+        )
+        await client.setRemoteDescription(
+            RTCSessionDescription(sdp=answer_sdp, type="answer")
+        )
+
+        backend_track = await asyncio.wait_for(published_tracks.get(), timeout=5)
+        relayed_track = await asyncio.wait_for(client_tracks.get(), timeout=5)
+        backend_frame, relayed_frame = await asyncio.gather(
+            asyncio.wait_for(backend_track.recv(), timeout=10),
+            asyncio.wait_for(relayed_track.recv(), timeout=10),
+        )
+
+        assert backend_track.kind == "video"
+        assert relayed_track.kind == "video"
+        assert backend_frame.width > 0
+        assert backend_frame.height > 0
+        assert relayed_frame.width > 0
+        assert relayed_frame.height > 0
+        assert len(outgoing_media) == 1
+        assert outgoing_media[0].participant_id == "participant-2"
+        assert outgoing_media[0].track_id == "camera-2"
+        assert outgoing_media[0].kind == "video"
+        assert outgoing_media[0].mid is not None
+    finally:
+        await client.close()
+        await session.close()
