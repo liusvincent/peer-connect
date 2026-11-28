@@ -6,6 +6,7 @@ from aiortc import (
     MediaStreamTrack,
     RTCPeerConnection,
     RTCConfiguration,
+    RTCRtpReceiver,
     RTCSessionDescription,
     VideoStreamTrack,
 )
@@ -25,6 +26,47 @@ def make_session() -> WebRTCSession:
         publish_track=AsyncMock(),
         unpublish_track=AsyncMock(),
         on_terminate=AsyncMock(),
+    )
+
+
+async def negotiate(
+    client: RTCPeerConnection,
+    session: WebRTCSession,
+):
+    offer = await client.createOffer()
+    await client.setLocalDescription(offer)
+
+    answer_sdp, outgoing_media = await session.handle_offer(
+        client.localDescription.sdp
+    )
+    await client.setRemoteDescription(
+        RTCSessionDescription(sdp=answer_sdp, type="answer")
+    )
+    return outgoing_media
+
+
+def ensure_receiving_capacity(
+    client: RTCPeerConnection,
+    *,
+    kind: str,
+    desired_capacity: int,
+) -> None:
+    available_capacity = sum(
+        transceiver.kind == kind
+        and transceiver.direction in ("recvonly", "sendrecv")
+        for transceiver in client.getTransceivers()
+    )
+
+    for _ in range(available_capacity, desired_capacity):
+        client.addTransceiver(kind, direction="recvonly")
+
+
+async def packets_received(receiver: RTCRtpReceiver) -> int:
+    report = await receiver.getStats()
+    return sum(
+        stat.packetsReceived
+        for stat in report.values()
+        if stat.type == "inbound-rtp"
     )
 
 
@@ -177,15 +219,7 @@ async def test_real_peer_connection_exchanges_video_tracks():
             track=subscribed_video,
         )
 
-        offer = await client.createOffer()
-        await client.setLocalDescription(offer)
-
-        answer_sdp, outgoing_media = await session.handle_offer(
-            client.localDescription.sdp
-        )
-        await client.setRemoteDescription(
-            RTCSessionDescription(sdp=answer_sdp, type="answer")
-        )
+        outgoing_media = await negotiate(client, session)
 
         backend_track = await asyncio.wait_for(published_tracks.get(), timeout=5)
         relayed_track = await asyncio.wait_for(client_tracks.get(), timeout=5)
@@ -205,6 +239,121 @@ async def test_real_peer_connection_exchanges_video_tracks():
         assert outgoing_media[0].track_id == "camera-2"
         assert outgoing_media[0].kind == "video"
         assert outgoing_media[0].mid is not None
+    finally:
+        await client.close()
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_real_renegotiation_reuses_anonymous_receiving_capacity():
+    configuration = RTCConfiguration(iceServers=[])
+    session = WebRTCSession(
+        publish_track=AsyncMock(),
+        unpublish_track=AsyncMock(),
+        on_terminate=AsyncMock(),
+        configuration=configuration,
+    )
+    client = RTCPeerConnection(configuration=configuration)
+    client_video = VideoStreamTrack()
+    first_video = VideoStreamTrack()
+    second_video = VideoStreamTrack()
+    replacement_video = VideoStreamTrack()
+
+    try:
+        client.addTrack(client_video)
+        assert await negotiate(client, session) == []
+
+        await session.add_remote_participant_track(
+            "participant-1",
+            "camera-1",
+            first_video,
+        )
+        await session.add_remote_participant_track(
+            "participant-2",
+            "camera-2",
+            second_video,
+        )
+        ensure_receiving_capacity(client, kind="video", desired_capacity=2)
+
+        initial_media = await negotiate(client, session)
+        initial_mid_by_participant = {
+            media.participant_id: media.mid for media in initial_media
+        }
+        transceiver_count = len(client.getTransceivers())
+
+        assert initial_mid_by_participant.keys() == {
+            "participant-1",
+            "participant-2",
+        }
+        assert len(set(initial_mid_by_participant.values())) == 2
+
+        first_transceiver = next(
+            transceiver
+            for transceiver in client.getTransceivers()
+            if transceiver.mid == initial_mid_by_participant["participant-1"]
+        )
+        second_transceiver = next(
+            transceiver
+            for transceiver in client.getTransceivers()
+            if transceiver.mid == initial_mid_by_participant["participant-2"]
+        )
+        first_receiver_track = first_transceiver.receiver.track
+
+        await asyncio.gather(
+            asyncio.wait_for(first_receiver_track.recv(), timeout=10),
+            asyncio.wait_for(second_transceiver.receiver.track.recv(), timeout=10),
+        )
+
+        await session.remove_remote_participant_track(
+            "participant-1",
+            "camera-1",
+        )
+        ensure_receiving_capacity(client, kind="video", desired_capacity=1)
+
+        remaining_media = await negotiate(client, session)
+        remaining_subscription = session.outgoing_subscriptions[
+            ("participant-2", "camera-2")
+        ]
+
+        assert [media.participant_id for media in remaining_media] == [
+            "participant-2"
+        ]
+        assert remaining_subscription.transceiver.mid == initial_mid_by_participant[
+            "participant-2"
+        ]
+        assert remaining_subscription.transceiver.currentDirection == "sendonly"
+
+        second_packets_before = await packets_received(second_transceiver.receiver)
+        await asyncio.sleep(0.1)
+        second_packets_after = await packets_received(second_transceiver.receiver)
+
+        assert second_packets_after > second_packets_before
+
+        await session.add_remote_participant_track(
+            "participant-3",
+            "camera-3",
+            replacement_video,
+        )
+        ensure_receiving_capacity(client, kind="video", desired_capacity=2)
+
+        replacement_media = await negotiate(client, session)
+        replacement_mid_by_participant = {
+            media.participant_id: media.mid for media in replacement_media
+        }
+
+        assert len(client.getTransceivers()) == transceiver_count
+        assert replacement_mid_by_participant == {
+            "participant-2": initial_mid_by_participant["participant-2"],
+            "participant-3": initial_mid_by_participant["participant-1"],
+        }
+        assert remaining_subscription.transceiver.currentDirection == "sendonly"
+        assert first_transceiver.receiver.track is first_receiver_track
+
+        replacement_packets_before = await packets_received(first_transceiver.receiver)
+        await asyncio.sleep(0.1)
+        replacement_packets_after = await packets_received(first_transceiver.receiver)
+
+        assert replacement_packets_after > replacement_packets_before
     finally:
         await client.close()
         await session.close()
