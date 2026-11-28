@@ -8,6 +8,7 @@ from aioquic.h3.events import (
     HeadersReceived,
     WebTransportStreamDataReceived,
 )
+from aioquic.quic.events import ConnectionTerminated
 
 import webtransport
 from meeting import UserNotCreated
@@ -700,12 +701,12 @@ class TestWebTransportProtocolClosing:
         handler.close.assert_awaited_once_with()
 
     @pytest.mark.asyncio
-    async def test_close_all_handlers(self, protocol):
+    async def test_shutdown_closes_all_handlers(self, protocol):
         first = mock_handler()
         second = mock_handler()
         protocol.handlers = {1: first, 2: second}
 
-        await protocol.close_all_handlers()
+        await protocol.shutdown()
 
         assert protocol.closed is True
         assert protocol.handlers == {}
@@ -713,14 +714,121 @@ class TestWebTransportProtocolClosing:
         second.close.assert_awaited_once_with()
 
     @pytest.mark.asyncio
-    async def test_close_all_handlers_is_idempotent(self, protocol):
+    async def test_shutdown_is_idempotent(self, protocol):
         handler = mock_handler()
         protocol.handlers[7] = handler
 
-        await protocol.close_all_handlers()
-        await protocol.close_all_handlers()
+        await protocol.shutdown()
+        await protocol.shutdown()
 
         handler.close.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_shutdown_waits_for_handler_cleanup(self, protocol):
+        handler = mock_handler()
+        cleanup_started = asyncio.Event()
+        allow_cleanup = asyncio.Event()
+
+        async def close_handler():
+            cleanup_started.set()
+            await allow_cleanup.wait()
+
+        handler.close.side_effect = close_handler
+        protocol.handlers[7] = handler
+
+        first_shutdown = asyncio.create_task(protocol.shutdown())
+        await cleanup_started.wait()
+
+        second_shutdown = asyncio.create_task(protocol.shutdown())
+        await asyncio.sleep(0)
+
+        assert second_shutdown.done() is False
+
+        allow_cleanup.set()
+        await asyncio.gather(first_shutdown, second_shutdown)
+
+        handler.close.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_cancels_and_awaits_heartbeat(self, protocol):
+        task_started = asyncio.Event()
+
+        async def background_work():
+            task_started.set()
+            await asyncio.Event().wait()
+
+        task = protocol.spawn(background_work())
+        protocol.heartbeat_task = task
+
+        assert task is not None
+
+        await task_started.wait()
+
+        await protocol.shutdown()
+
+        assert task.cancelled()
+        assert protocol.tasks == set()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_waits_for_in_flight_protocol_tasks(self, protocol):
+        task_started = asyncio.Event()
+        allow_task_to_finish = asyncio.Event()
+
+        async def event_work():
+            task_started.set()
+            await allow_task_to_finish.wait()
+
+        protocol.spawn(event_work())
+        await task_started.wait()
+
+        shutdown = asyncio.create_task(protocol.shutdown())
+        await asyncio.sleep(0)
+
+        assert shutdown.done() is False
+
+        allow_task_to_finish.set()
+        await shutdown
+
+        assert protocol.tasks == set()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_task_does_not_cancel_itself(self, protocol):
+        protocol.spawn(protocol.shutdown())
+        shutdown_task = next(iter(protocol.tasks))
+
+        await shutdown_task
+
+        assert shutdown_task.cancelled() is False
+        assert protocol.closed is True
+
+    @pytest.mark.asyncio
+    async def test_shutdown_notifies_registry_once(self, protocol):
+        protocol.on_shutdown = MagicMock()
+
+        await protocol.shutdown()
+        await protocol.shutdown()
+
+        protocol.on_shutdown.assert_called_once_with(protocol)
+
+    @pytest.mark.asyncio
+    async def test_connection_termination_starts_shutdown(self, protocol):
+        protocol.http = None
+        protocol.shutdown = AsyncMock()
+
+        protocol.quic_event_received(
+            ConnectionTerminated(
+                error_code=0,
+                frame_type=None,
+                reason_phrase="connection closed",
+            )
+        )
+
+        shutdown_task = protocol._shutdown_task
+        assert shutdown_task is not None
+
+        await shutdown_task
+
+        protocol.shutdown.assert_awaited_once_with()
 
 
 class TestWebTransportProtocolConnectStreamLifecycle:

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from aioquic.h3.connection import H3Connection
 from aioquic.h3.events import (
     WebTransportStreamDataReceived,
@@ -321,13 +323,24 @@ class WebTransportProtocol(QuicConnectionProtocol):
     and forwards relevant events to the session.
     """
 
-    def __init__(self, *args, room_manager: RoomManager, **kwargs) -> None:
+    def __init__(
+        self,
+        *args,
+        room_manager: RoomManager,
+        on_shutdown: Callable[[WebTransportProtocol], None] | None = None,
+        **kwargs,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.http: H3Connection | None = None
         self.handlers: dict[int, WebTransportSession] = {}
         self.room_manager = room_manager
+        self.on_shutdown = on_shutdown
         self.tasks: set[asyncio.Task] = set()
+        self.heartbeat_task: asyncio.Task | None = None
+        self._shutdown_task: asyncio.Task | None = None
         self.closed = False
+        self._shutdown_lock = asyncio.Lock()
+        self._shutdown_complete = asyncio.Event()
 
     async def heartbeat(self) -> None:
         try:
@@ -337,22 +350,25 @@ class WebTransportProtocol(QuicConnectionProtocol):
         except asyncio.CancelledError:
             raise
         except ConnectionError:
-            await self.close_all_handlers()
+            await self.shutdown()
 
     def quic_event_received(self, event) -> None:
         if isinstance(event, ProtocolNegotiated):
             self.http = H3Connection(self._quic, enable_webtransport=True)
-            self.spawn(self.heartbeat())
+            self.heartbeat_task = self.spawn(self.heartbeat())
 
         if isinstance(event, ConnectionTerminated):
             print("terminated:", event.error_code, event.reason_phrase)
-            self.spawn(self.close_all_handlers())
+            self.start_shutdown()
 
         if self.http is not None:
             for h3_event in self.http.handle_event(event):
                 self.http_event_received(h3_event)
 
     def http_event_received(self, event) -> None:
+        if self.closed:
+            return
+
         if isinstance(event, HeadersReceived):
             headers = dict(event.headers)
 
@@ -400,10 +416,30 @@ class WebTransportProtocol(QuicConnectionProtocol):
         ):
             self.spawn(self.close_handler(event.stream_id))
 
-    def spawn(self, coro) -> None:
+    def spawn(self, coro) -> asyncio.Task | None:
+        if self.closed:
+            coro.close()
+            return None
+
         task = asyncio.create_task(coro)
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+        return task
+
+    def start_shutdown(self) -> None:
+        if self.closed or self._shutdown_task is not None:
+            return
+
+        self._shutdown_task = asyncio.create_task(self.shutdown())
+        self._shutdown_task.add_done_callback(self._shutdown_finished)
+
+    def _shutdown_finished(self, task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+
+        error = task.exception()
+        if error is not None:
+            print(f"Protocol cleanup failed: {error}")
 
     async def handle_webtransport_event(self, event) -> None:
         handler = self.handlers.get(event.session_id)
@@ -444,19 +480,48 @@ class WebTransportProtocol(QuicConnectionProtocol):
         except Exception as err:
             print(f"Handler {session_id} cleanup failed: {err}")
 
-    async def close_all_handlers(self):
-        if self.closed:
+    async def shutdown(self) -> None:
+        """Stop protocol work and release every application-owned resource."""
+        async with self._shutdown_lock:
+            if self.closed:
+                wait_for_shutdown = True
+                handlers: list[WebTransportSession] = []
+                tasks: list[asyncio.Task] = []
+            else:
+                wait_for_shutdown = False
+                self.closed = True
+
+                handlers = list(self.handlers.values())
+                self.handlers.clear()
+
+                current_task = asyncio.current_task()
+                heartbeat_task = self.heartbeat_task
+                self.heartbeat_task = None
+                tasks = [
+                    task
+                    for task in self.tasks
+                    if task is not current_task and task is not heartbeat_task
+                ]
+
+        if wait_for_shutdown:
+            await self._shutdown_complete.wait()
             return
 
-        self.closed = True
+        try:
+            if heartbeat_task is not None and heartbeat_task is not current_task:
+                heartbeat_task.cancel()
+                await asyncio.gather(heartbeat_task, return_exceptions=True)
 
-        handlers = list(self.handlers.values())
-        self.handlers.clear()
+            await asyncio.gather(
+                *(handler.close() for handler in handlers),
+                *tasks,
+                return_exceptions=True,
+            )
+        finally:
+            self._shutdown_complete.set()
 
-        await asyncio.gather(
-            *(handler.close() for handler in handlers),
-            return_exceptions=True,
-        )
+            if self.on_shutdown is not None:
+                self.on_shutdown(self)
 
     async def terminate_handler(self, session_id: int) -> None:
         handler = self.handlers.get(session_id)

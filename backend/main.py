@@ -3,12 +3,27 @@ from aioquic.h3.connection import H3_ALPN
 from aioquic.asyncio import serve
 
 import asyncio
-from functools import partial
 
 from webtransport import WebTransportProtocol
 from rooms import RoomManager
 
 import os
+
+
+async def shutdown_server(server, protocols, room_manager: RoomManager) -> None:
+    """Stop network input before closing protocols and shared room state."""
+    server.close()
+
+    results = await asyncio.gather(
+        *(protocol.shutdown() for protocol in list(protocols)),
+        return_exceptions=True,
+    )
+
+    for result in results:
+        if isinstance(result, BaseException):
+            print(f"Protocol cleanup failed: {result}")
+
+    await room_manager.close()
 
 
 async def main():
@@ -21,12 +36,23 @@ async def main():
     configuration.load_cert_chain(cert_path, key_path)
 
     room_manager = RoomManager()
+    protocols: set[WebTransportProtocol] = set()
+
+    def create_protocol(*args, **kwargs) -> WebTransportProtocol:
+        protocol = WebTransportProtocol(
+            *args,
+            room_manager=room_manager,
+            on_shutdown=protocols.discard,
+            **kwargs,
+        )
+        protocols.add(protocol)
+        return protocol
 
     server = await serve(
         host=host,
         port=port,
         configuration=configuration,
-        create_protocol=partial(WebTransportProtocol, room_manager=room_manager),
+        create_protocol=create_protocol,
     )
     print(f"WebTransport Server Running on https://{host}:{port}/wt")
 
@@ -35,8 +61,7 @@ async def main():
     finally:
         print("Shutting Down WebTransport Server...")
 
-        server.close()
-        await room_manager.close()
+        await shutdown_server(server, protocols, room_manager)
 
         print("WebTransport Server Ended")
 
