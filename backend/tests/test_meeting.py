@@ -1,3 +1,4 @@
+import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -92,6 +93,39 @@ class TestMeetingLifecycle:
 
         await handler.close()
         await handler.close()
+
+        handler.room_manager.leave_room.assert_awaited_once_with(
+            participant_id="user-1",
+            room_id="room-1",
+        )
+        webrtc.close.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_close_waits_for_cleanup(self):
+        handler = make_meeting()
+        participant = make_participant()
+        webrtc = MagicMock(spec=WebRTCSession)
+        cleanup_started = asyncio.Event()
+        allow_cleanup = asyncio.Event()
+
+        async def slow_leave_room(**_kwargs):
+            cleanup_started.set()
+            await allow_cleanup.wait()
+
+        handler.participant = participant
+        handler.webrtc = webrtc
+        handler.room_manager.leave_room.side_effect = slow_leave_room
+
+        first_close = asyncio.create_task(handler.close())
+        await cleanup_started.wait()
+
+        second_close = asyncio.create_task(handler.close())
+        await asyncio.sleep(0)
+
+        assert second_close.done() is False
+
+        allow_cleanup.set()
+        await asyncio.gather(first_close, second_close)
 
         handler.room_manager.leave_room.assert_awaited_once_with(
             participant_id="user-1",

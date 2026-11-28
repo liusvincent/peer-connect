@@ -1,3 +1,4 @@
+import asyncio
 from messages import (
     ClientRequest,
     ServerResponse,
@@ -48,6 +49,7 @@ class MeetingHandler:
         self.participant: Participant | None = None
         self.webrtc: WebRTCSession | None = None
         self.state = MeetingState.CONNECTED
+        self._close_lock = asyncio.Lock()
 
     @property
     def closed(self) -> bool:
@@ -331,25 +333,26 @@ class MeetingHandler:
         )
 
     async def close(self) -> None:
-        if self.closed:
-            return
+        async with self._close_lock:
+            if self.closed:
+                return
 
-        self.state = MeetingState.CLOSED
+            self.state = MeetingState.CLOSED
 
-        participant = self.participant
-        webrtc = self.webrtc
-        room_id = participant.room_id if participant else None
+            participant = self.participant
+            webrtc = self.webrtc
+            room_id = participant.room_id if participant else None
 
-        try:
-            if participant and room_id:
-                await self.room_manager.leave_room(
-                    participant_id=participant.id,
-                    room_id=room_id,
-                )
-        finally:
             try:
-                if webrtc is not None:
-                    await webrtc.close()
+                if participant and room_id:
+                    await self.room_manager.leave_room(
+                        participant_id=participant.id,
+                        room_id=room_id,
+                    )
             finally:
-                self.webrtc = None
-                self.participant = None
+                try:
+                    if webrtc is not None:
+                        await webrtc.close()
+                finally:
+                    self.webrtc = None
+                    self.participant = None
