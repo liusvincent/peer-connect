@@ -20,6 +20,7 @@ from aiortc import MediaStreamTrack
 from webrtc import WebRTCSession
 from typing import Callable, Awaitable
 from uuid import uuid4
+from enum import StrEnum
 
 import traceback
 
@@ -28,12 +29,30 @@ class MeetingError(Exception):
     code = "meeting-error"
 
 
+class MeetingState(StrEnum):
+    CONNECTED = "connected"
+    IDENTIFIED = "identified"
+    IN_ROOM = "in-room"
+    MEDIA_ACTIVE = "media-active"
+    CLOSED = "closed"
+
+
 class MeetingEnded(MeetingError):
     code = "meeting-ended"
 
 
-class UserAlreadyCreated(MeetingError):
-    code = "user-already-created"
+class InvalidMeetingState(MeetingError):
+    code = "invalid-meeting-state"
+
+    def __init__(
+        self,
+        current: MeetingState,
+        allowed: tuple[MeetingState, ...],
+    ) -> None:
+        self.current = current
+        self.allowed = allowed
+        expected = ", ".join(state.value for state in allowed)
+        super().__init__(f"expected {expected}; current state is {current.value}")
 
 
 class UserNotCreated(MeetingError):
@@ -63,8 +82,22 @@ class MeetingHandler:
 
         self.participant: Participant | None = None
         self.webrtc: WebRTCSession | None = None
-        self.media_ready = False
-        self.closed = False
+        self.state = MeetingState.CONNECTED
+
+    @property
+    def closed(self) -> bool:
+        return self.state is MeetingState.CLOSED
+
+    @property
+    def media_ready(self) -> bool:
+        return self.state is MeetingState.MEDIA_ACTIVE
+
+    def _require_state(self, *allowed: MeetingState) -> None:
+        if self.closed:
+            raise MeetingEnded()
+
+        if self.state not in allowed:
+            raise InvalidMeetingState(self.state, allowed)
 
     def _is_open(self) -> None:
         if self.closed:
@@ -98,7 +131,7 @@ class MeetingHandler:
             await self.on_terminated()
 
     async def handle_webrtc_offer(self, request: ClientRequest) -> ServerResponse:
-        self._is_open()
+        self._require_state(MeetingState.IN_ROOM, MeetingState.MEDIA_ACTIVE)
 
         assert isinstance(request, WebRTCOfferRequest)
 
@@ -151,12 +184,9 @@ class MeetingHandler:
         )
 
     async def handle_create_user(self, request: ClientRequest) -> ServerResponse:
-        self._is_open()
+        self._require_state(MeetingState.CONNECTED)
 
         assert isinstance(request, CreateUserRequest)
-
-        if self.participant:
-            raise UserAlreadyCreated()
 
         user_id = str(uuid4())
         user_name = request.user_name
@@ -169,6 +199,7 @@ class MeetingHandler:
             on_negotiation_needed=self._request_negotiation,
             on_room_updated=self._send_room_update,
         )
+        self.state = MeetingState.IDENTIFIED
 
         return CreateUserResponse(
             request_id=request.request_id,
@@ -264,13 +295,16 @@ class MeetingHandler:
         return webrtc
 
     async def handle_webrtc_ready(self) -> None:
-        if self.media_ready:
+        if self.state is MeetingState.MEDIA_ACTIVE:
             return
 
+        self._require_state(MeetingState.IN_ROOM)
         participant, room_id = self._require_participant_in_room()
         webrtc = self._require_webrtc()
 
-        self.media_ready = True
+        # Enable publication before taking the current-track snapshot so a track
+        # arriving during activation is published instead of being missed.
+        self.state = MeetingState.MEDIA_ACTIVE
         incoming_tracks = list(webrtc.incoming_tracks.values())
 
         try:
@@ -286,12 +320,14 @@ class MeetingHandler:
     async def handle_join_room(self, request: ClientRequest) -> ServerResponse:
         assert isinstance(request, JoinRoomRequest)
 
+        self._require_state(MeetingState.IDENTIFIED)
         participant = self._require_participant()
 
         room = await self.room_manager.join_room(
             participant,
             request.room_id,
         )
+        self.state = MeetingState.IN_ROOM
 
         return JoinedRoomResponse(
             request_id=request.request_id,
@@ -301,11 +337,13 @@ class MeetingHandler:
     async def handle_create_room(self, request: ClientRequest) -> ServerResponse:
         assert isinstance(request, CreateRoomRequest)
 
+        self._require_state(MeetingState.IDENTIFIED)
         participant = self._require_participant()
 
         room = await self.room_manager.create_room(
             participant,
         )
+        self.state = MeetingState.IN_ROOM
 
         return JoinedRoomResponse(
             request_id=request.request_id,
@@ -315,6 +353,7 @@ class MeetingHandler:
     async def handle_leave_room(self, request: ClientRequest) -> ServerResponse:
         assert isinstance(request, LeaveRoomRequest)
 
+        self._require_state(MeetingState.IN_ROOM, MeetingState.MEDIA_ACTIVE)
         _, room_id = self._require_participant_in_room()
 
         await self.close()
@@ -328,8 +367,7 @@ class MeetingHandler:
         if self.closed:
             return
 
-        self.closed = True
-        self.media_ready = False
+        self.state = MeetingState.CLOSED
 
         participant = self.participant
         webrtc = self.webrtc

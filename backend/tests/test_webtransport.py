@@ -11,7 +11,7 @@ from aioquic.h3.events import (
 from aioquic.quic.events import ConnectionTerminated
 
 import webtransport
-from meeting import UserNotCreated
+from meeting import MeetingState, UserNotCreated
 from messages import (
     CreateRoomRequest,
     CreateUserRequest,
@@ -246,7 +246,7 @@ class TestWebTransportSessionLifecycle:
         )
 
         session.dispatch_request = AsyncMock(return_value=response)
-        session.meeting.closed = True
+        session.meeting.state = MeetingState.CLOSED
         session.send_message = lambda message: operations.append(("response", message))
 
         async def request_termination(session_id):
@@ -271,7 +271,7 @@ class TestWebTransportSessionLifecycle:
         )
         session.dispatch_request = AsyncMock(return_value=response)
         session.send_message = MagicMock()
-        session.meeting.closed = False
+        session.meeting.state = MeetingState.CONNECTED
 
         await session.dispatch_message(
             b'{"type":"create-room","request_id":"request-1"}'

@@ -1,9 +1,14 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
-from meeting import MeetingHandler, UserNotCreated
-from messages import CreateRoomRequest, JoinRoomRequest, WebRTCOfferRequest
-from rooms import Participant, RoomError, RoomErrorCode, RoomManager
+from meeting import InvalidMeetingState, MeetingHandler, MeetingState
+from messages import (
+    CreateRoomRequest,
+    CreateUserRequest,
+    JoinRoomRequest,
+    WebRTCOfferRequest,
+)
+from rooms import Participant, Room, RoomError, RoomErrorCode, RoomManager
 from webrtc import WebRTCSession
 
 
@@ -37,6 +42,7 @@ class TestMeetingLifecycle:
     def test_starts_open_without_user_or_webrtc(self):
         handler = make_meeting()
 
+        assert handler.state is MeetingState.CONNECTED
         assert handler.closed is False
         assert handler.media_ready is False
         assert handler.participant is None
@@ -50,11 +56,12 @@ class TestMeetingLifecycle:
 
         handler.participant = participant
         handler.webrtc = webrtc
-        handler.media_ready = True
+        handler.state = MeetingState.MEDIA_ACTIVE
 
         await handler.close()
 
         assert handler.closed is True
+        assert handler.state is MeetingState.CLOSED
         assert handler.media_ready is False
         assert handler.participant is None
         assert handler.webrtc is None
@@ -148,10 +155,29 @@ class TestMeetingLifecycle:
 
 class TestWebRTCOffers:
     @pytest.mark.asyncio
+    async def test_offer_before_joining_room_is_rejected(self):
+        handler = make_meeting()
+        handler.participant = make_participant(room_id=None)
+        handler.state = MeetingState.IDENTIFIED
+
+        with pytest.raises(InvalidMeetingState):
+            await handler.handle_webrtc_offer(
+                WebRTCOfferRequest(
+                    type="webrtc-offer",
+                    request_id="request-1",
+                    sdp="test-sdp",
+                )
+            )
+
+        assert handler.webrtc is None
+
+    @pytest.mark.asyncio
     async def test_offer_error_closes_meeting_and_reraises(self):
         handler = make_meeting()
         webrtc = MagicMock(spec=WebRTCSession)
 
+        handler.participant = make_participant()
+        handler.state = MeetingState.IN_ROOM
         webrtc.handle_offer.side_effect = RuntimeError("offer failed")
         handler.webrtc = webrtc
 
@@ -169,9 +195,56 @@ class TestWebRTCOffers:
         webrtc.close.assert_awaited_once_with()
 
 
+class TestMediaActivation:
+    @pytest.mark.asyncio
+    async def test_webrtc_ready_transitions_to_media_active(self):
+        handler = make_meeting()
+        handler.participant = make_participant()
+        handler.state = MeetingState.IN_ROOM
+
+        webrtc = MagicMock(spec=WebRTCSession)
+        webrtc.closed = False
+        webrtc.pc = MagicMock(connectionState="connected")
+        webrtc.incoming_tracks = {}
+        handler.webrtc = webrtc
+
+        await handler.handle_webrtc_ready()
+
+        assert handler.state is MeetingState.MEDIA_ACTIVE
+        handler.room_manager.activate_participant_media.assert_awaited_once_with(
+            participant_id="user-1",
+            room_id="room-1",
+            incoming_tracks=[],
+        )
+
+    @pytest.mark.asyncio
+    async def test_webrtc_ready_before_joining_room_is_rejected(self):
+        handler = make_meeting()
+        handler.participant = make_participant(room_id=None)
+        handler.state = MeetingState.IDENTIFIED
+
+        with pytest.raises(InvalidMeetingState):
+            await handler.handle_webrtc_ready()
+
+
 class TestRoomRequests:
     @pytest.mark.asyncio
-    async def test_meeting_error_does_not_close_meeting(self):
+    async def test_create_user_transitions_to_identified(self):
+        handler = make_meeting()
+
+        await handler.handle_create_user(
+            CreateUserRequest(
+                type="create-user",
+                request_id="request-1",
+                user_name="Alice",
+            )
+        )
+
+        assert handler.state is MeetingState.IDENTIFIED
+        assert handler.participant is not None
+
+    @pytest.mark.asyncio
+    async def test_room_request_before_create_user_is_rejected(self):
         handler = make_meeting()
 
         request = CreateRoomRequest(
@@ -179,15 +252,36 @@ class TestRoomRequests:
             request_id="request-1",
         )
 
-        with pytest.raises(UserNotCreated):
+        with pytest.raises(InvalidMeetingState):
             await handler.handle_create_room(request)
 
+        assert handler.state is MeetingState.CONNECTED
         assert handler.closed is False
+
+    @pytest.mark.asyncio
+    async def test_successful_join_transitions_to_in_room(self):
+        handler = make_meeting()
+        participant = make_participant(room_id=None)
+        room = Room("room-1")
+        handler.participant = participant
+        handler.state = MeetingState.IDENTIFIED
+        handler.room_manager.join_room.return_value = room
+
+        await handler.handle_join_room(
+            JoinRoomRequest(
+                type="join-room",
+                request_id="request-1",
+                room_id=room.id,
+            )
+        )
+
+        assert handler.state is MeetingState.IN_ROOM
 
     @pytest.mark.asyncio
     async def test_room_error_does_not_close_meeting(self):
         handler = make_meeting()
         handler.participant = make_participant(room_id=None)
+        handler.state = MeetingState.IDENTIFIED
 
         handler.room_manager.join_room.side_effect = RoomError(RoomErrorCode.NOT_FOUND)
 
@@ -206,4 +300,5 @@ class TestRoomRequests:
             handler.participant,
             "invalid",
         )
+        assert handler.state is MeetingState.IDENTIFIED
         assert handler.closed is False
