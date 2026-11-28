@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -8,6 +9,9 @@ from uuid import uuid4
 
 from aiortc import MediaStreamTrack
 from aiortc.contrib.media import MediaBlackhole, MediaRelay
+
+
+logger = logging.getLogger(__name__)
 
 
 class RoomErrorCode(StrEnum):
@@ -95,6 +99,10 @@ class Room:
         # This lock protects only this room's mutable state. External callbacks
         # are always invoked after it has been released.
         self.lock = asyncio.Lock()
+        # This lock preserves complete media-operation ordering, including
+        # callback delivery and negotiation. Callbacks must not re-enter room
+        # media mutation methods while this lock is held.
+        self._media_operation_lock = asyncio.Lock()
         self.closed = False
         self._close_started = False
         self._close_complete = asyncio.Event()
@@ -132,6 +140,10 @@ class Room:
             self.participants[participant_id] = participant
 
     async def remove_participant(self, participant_id: str) -> bool:
+        async with self._media_operation_lock:
+            return await self._remove_participant(participant_id)
+
+    async def _remove_participant(self, participant_id: str) -> bool:
         async with self.lock:
             self._ensure_open()
 
@@ -151,9 +163,8 @@ class Room:
             ]
 
             unpublish_notifications: list[
-                tuple[Callable[[str, str], Awaitable[None]], str, str]
+                tuple[str, Callable[[str, str], Awaitable[None]], str, str]
             ] = []
-            affected: set[str] = set()
 
             for key, _ in publication_entries:
                 for subscriber_id, subscriber in self.participants.items():
@@ -164,11 +175,13 @@ class Room:
                         and callback is not None
                     ):
                         unpublish_notifications.append(
-                            (callback, key.publisher_id, key.track_id)
+                            (
+                                subscriber_id,
+                                callback,
+                                key.publisher_id,
+                                key.track_id,
+                            )
                         )
-                        affected.add(subscriber_id)
-
-            negotiation_callbacks = self._negotiation_callbacks(affected)
 
             participant.room_id = None
             participant.role = Role.MEMBER
@@ -178,13 +191,13 @@ class Room:
                 # Reject new work while RoomManager removes and closes the room.
                 self.closed = True
 
-        cleanup = [publication.close() for _, publication in publication_entries]
-        unpublish_callbacks = [
-            callback(publisher_id, track_id)
-            for callback, publisher_id, track_id in unpublish_notifications
-        ]
-        await _await_all(*cleanup, *unpublish_callbacks)
-        _invoke_callbacks(negotiation_callbacks)
+        cleanup_results = await asyncio.gather(
+            *(publication.close() for _, publication in publication_entries),
+            return_exceptions=True,
+        )
+        affected = await self._notify_track_unpublished(unpublish_notifications)
+        await self.request_negotiation(affected)
+        _raise_first_error(cleanup_results)
         return should_close
 
     def _is_current_participant(self, participant: Participant) -> bool:
@@ -212,49 +225,51 @@ class Room:
         participant_id: str,
         incoming_tracks: list[MediaStreamTrack],
     ) -> None:
-        async with self.lock:
-            self._ensure_open()
+        async with self._media_operation_lock:
+            async with self.lock:
+                self._ensure_open()
 
-            participant = self.participants.get(participant_id)
-            if participant is None:
-                raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
+                participant = self.participants.get(participant_id)
+                if participant is None:
+                    raise RoomError(RoomErrorCode.PARTICIPANT_NOT_FOUND)
 
-            self.media_participants.add(participant_id)
-            existing_publications = list(self.publications.items())
-            publish_callback = participant.on_track_published
+                self.media_participants.add(participant_id)
+                existing_publications = list(self.publications.items())
+                publish_callback = participant.on_track_published
 
-        affected: set[str] = set()
+            affected: set[str] = set()
 
-        for track in incoming_tracks:
-            affected.update(await self.publish_track(participant_id, track))
+            for track in incoming_tracks:
+                affected.update(await self._publish_track(participant_id, track))
 
-        if publish_callback is not None:
-            subscriptions = []
+            if publish_callback is not None:
+                for key, publication in existing_publications:
+                    if key.publisher_id == participant_id:
+                        continue
 
-            for key, publication in existing_publications:
-                if key.publisher_id == participant_id:
-                    continue
-
-                relayed_track = self.relay.subscribe(
-                    publication.source_track,
-                    buffered=False,
-                )
-                subscriptions.append(
-                    _deliver_published_track(
-                        publish_callback,
-                        key.publisher_id,
-                        key.track_id,
-                        relayed_track,
+                    delivered = await self._deliver_track(
+                        subscriber_id=participant_id,
+                        callback=publish_callback,
+                        publisher_id=key.publisher_id,
+                        track_id=key.track_id,
+                        source_track=publication.source_track,
                     )
-                )
+                    if delivered:
+                        affected.add(participant_id)
 
-            if subscriptions:
-                await _await_all(*subscriptions)
-                affected.add(participant_id)
-
-        await self.request_negotiation(affected)
+            await self.request_negotiation(affected)
 
     async def publish_track(
+        self,
+        publisher_id: str,
+        track: MediaStreamTrack,
+    ) -> set[str]:
+        async with self._media_operation_lock:
+            affected = await self._publish_track(publisher_id, track)
+            await self.request_negotiation(affected)
+            return affected
+
+    async def _publish_track(
         self,
         publisher_id: str,
         track: MediaStreamTrack,
@@ -292,24 +307,33 @@ class Room:
                 and subscriber.on_track_published is not None
             ]
 
-        callbacks = []
+        affected = set()
 
-        for _, callback in subscribers:
+        for subscriber_id, callback in subscribers:
             assert callback is not None
-            relayed_track = self.relay.subscribe(track, buffered=False)
-            callbacks.append(
-                _deliver_published_track(
-                    callback,
-                    publisher_id,
-                    track.id,
-                    relayed_track,
-                )
+            delivered = await self._deliver_track(
+                subscriber_id=subscriber_id,
+                callback=callback,
+                publisher_id=publisher_id,
+                track_id=track.id,
+                source_track=track,
             )
+            if delivered:
+                affected.add(subscriber_id)
 
-        await _await_all(*callbacks)
-        return {subscriber_id for subscriber_id, _ in subscribers}
+        return affected
 
     async def unpublish_track(
+        self,
+        publisher_id: str,
+        track_id: str,
+    ) -> set[str]:
+        async with self._media_operation_lock:
+            affected = await self._unpublish_track(publisher_id, track_id)
+            await self.request_negotiation(affected)
+            return affected
+
+    async def _unpublish_track(
         self,
         publisher_id: str,
         track_id: str,
@@ -332,30 +356,79 @@ class Room:
                 and subscriber.on_track_unpublished is not None
             ]
 
-        callbacks = [
-            callback(publisher_id, track_id)
-            for _, callback in subscribers
+        cleanup_result = await asyncio.gather(
+            publication.close(),
+            return_exceptions=True,
+        )
+        notifications = [
+            (subscriber_id, callback, publisher_id, track_id)
+            for subscriber_id, callback in subscribers
             if callback is not None
         ]
-        await _await_all(publication.close(), *callbacks)
-        return {subscriber_id for subscriber_id, _ in subscribers}
+        affected = await self._notify_track_unpublished(notifications)
+        _raise_first_error(cleanup_result)
+        return affected
+
+    async def _deliver_track(
+        self,
+        *,
+        subscriber_id: str,
+        callback: Callable[[str, str, MediaStreamTrack], Awaitable[None]],
+        publisher_id: str,
+        track_id: str,
+        source_track: MediaStreamTrack,
+    ) -> bool:
+        relayed_track = self.relay.subscribe(source_track, buffered=False)
+        return await _invoke_async_callback(
+            participant_id=subscriber_id,
+            callback_name="track-published",
+            callback=lambda: _deliver_published_track(
+                callback,
+                publisher_id,
+                track_id,
+                relayed_track,
+            ),
+        )
+
+    async def _notify_track_unpublished(
+        self,
+        notifications: list[
+            tuple[str, Callable[[str, str], Awaitable[None]], str, str]
+        ],
+    ) -> set[str]:
+        affected = set()
+
+        for subscriber_id, callback, publisher_id, track_id in notifications:
+            delivered = await _invoke_async_callback(
+                participant_id=subscriber_id,
+                callback_name="track-unpublished",
+                callback=lambda callback=callback, publisher_id=publisher_id, track_id=track_id: (
+                    callback(publisher_id, track_id)
+                ),
+            )
+            if delivered:
+                affected.add(subscriber_id)
+
+        return affected
 
     async def request_negotiation(self, participant_ids: set[str]) -> None:
         async with self.lock:
             callbacks = self._negotiation_callbacks(participant_ids)
 
-        _invoke_callbacks(callbacks)
+        _invoke_callbacks(callbacks, "negotiation-needed")
 
     def _negotiation_callbacks(
         self,
         participant_ids: set[str],
-    ) -> list[Callable[[], None]]:
+    ) -> list[tuple[str, Callable[[], None]]]:
         callbacks = []
 
-        for participant_id in participant_ids:
-            participant = self.participants.get(participant_id)
-            if participant and participant.on_negotiation_needed:
-                callbacks.append(participant.on_negotiation_needed)
+        for participant_id, participant in self.participants.items():
+            if (
+                participant_id in participant_ids
+                and participant.on_negotiation_needed is not None
+            ):
+                callbacks.append((participant_id, participant.on_negotiation_needed))
 
         return callbacks
 
@@ -364,19 +437,31 @@ class Room:
     async def notify_room_updated(self, *, exclude_id: str | None = None) -> None:
         async with self.lock:
             callbacks = [
-                participant.on_room_updated
+                (participant.id, participant.on_room_updated)
                 for participant in (*self.participants.values(), *self.lobby.values())
                 if participant.id != exclude_id
                 and participant.on_room_updated is not None
             ]
 
-        for callback in callbacks:
-            assert callback is not None
-            callback(self)
+        _invoke_callbacks(
+            [
+                (
+                    participant_id,
+                    lambda callback=callback: callback(self),
+                )
+                for participant_id, callback in callbacks
+                if callback is not None
+            ],
+            "room-updated",
+        )
 
     # Lifecycle
 
     async def close(self) -> None:
+        async with self._media_operation_lock:
+            await self._close()
+
+    async def _close(self) -> None:
         async with self.lock:
             if self._close_started:
                 wait_for_close = True
@@ -494,8 +579,7 @@ class RoomManager:
         track: MediaStreamTrack,
     ) -> None:
         room = await self._get_room(room_id)
-        affected = await room.publish_track(participant_id, track)
-        await room.request_negotiation(affected)
+        await room.publish_track(participant_id, track)
 
     async def unpublish_track(
         self,
@@ -504,8 +588,7 @@ class RoomManager:
         track_id: str,
     ) -> None:
         room = await self._get_room(room_id)
-        affected = await room.unpublish_track(participant_id, track_id)
-        await room.request_negotiation(affected)
+        await room.unpublish_track(participant_id, track_id)
 
     async def activate_participant_media(
         self,
@@ -591,17 +674,41 @@ async def _deliver_published_track(
         raise
 
 
-async def _await_all(*awaitables: Awaitable[None]) -> None:
-    if not awaitables:
-        return
-
-    results = await asyncio.gather(*awaitables, return_exceptions=True)
-
+def _raise_first_error(results: list[None | BaseException]) -> None:
     for result in results:
         if isinstance(result, BaseException):
             raise result
 
 
-def _invoke_callbacks(callbacks: list[Callable[[], None]]) -> None:
-    for callback in callbacks:
-        callback()
+async def _invoke_async_callback(
+    *,
+    participant_id: str,
+    callback_name: str,
+    callback: Callable[[], Awaitable[None]],
+) -> bool:
+    try:
+        await callback()
+    except Exception:
+        logger.exception(
+            "%s callback failed for participant %s",
+            callback_name,
+            participant_id,
+        )
+        return False
+
+    return True
+
+
+def _invoke_callbacks(
+    callbacks: list[tuple[str, Callable[[], None]]],
+    callback_name: str,
+) -> None:
+    for participant_id, callback in callbacks:
+        try:
+            callback()
+        except Exception:
+            logger.exception(
+                "%s callback failed for participant %s",
+                callback_name,
+                participant_id,
+            )

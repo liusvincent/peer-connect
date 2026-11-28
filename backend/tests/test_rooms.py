@@ -106,7 +106,7 @@ class TestRoomState:
 
 class TestRoomCallbacks:
     @pytest.mark.asyncio
-    async def test_track_callback_can_reenter_room_without_deadlock(
+    async def test_track_callback_runs_without_room_state_lock(
         self,
         fake_media,
     ):
@@ -115,26 +115,23 @@ class TestRoomCallbacks:
 
         publisher = Participant(id="publisher", name="Alice")
 
-        async def remove_subscriber(*_args) -> None:
-            await room.remove_participant("subscriber")
+        async def inspect_room_lock(*_args) -> None:
+            assert room.lock.locked() is False
 
         subscriber = Participant(
             id="subscriber",
             name="Bob",
-            on_track_published=remove_subscriber,
+            on_track_published=inspect_room_lock,
         )
 
         await room.add_participant(publisher)
         await room.add_participant(subscriber)
         await room.activate_participant_media(subscriber.id, [])
 
-        affected = await asyncio.wait_for(
-            room.publish_track(publisher.id, FakeTrack("camera")),
-            timeout=1,
-        )
+        affected = await room.publish_track(publisher.id, FakeTrack("camera"))
 
         assert affected == {subscriber.id}
-        assert subscriber.id not in room.participants
+        assert subscriber.id in room.participants
 
     @pytest.mark.asyncio
     async def test_unpublish_cleans_resource_and_notifies_subscriber(
@@ -165,6 +162,202 @@ class TestRoomCallbacks:
         assert publication.sink.stopped is True
         assert publication.sink_track.stopped is True
         unpublished.assert_awaited_once_with(publisher.id, "camera")
+
+    @pytest.mark.asyncio
+    async def test_publish_isolates_subscriber_failure(self, fake_media):
+        room = Room("room-1")
+        room.relay = FakeRelay()
+        failed_tracks = []
+
+        async def fail_subscription(_publisher_id, _track_id, track):
+            failed_tracks.append(track)
+            raise RuntimeError("subscriber failed")
+
+        failed_negotiation = MagicMock()
+        successful_negotiation = MagicMock()
+        publisher = Participant(id="publisher", name="Alice")
+        failed_subscriber = Participant(
+            id="failed",
+            name="Bob",
+            on_track_published=fail_subscription,
+            on_negotiation_needed=failed_negotiation,
+        )
+        successful_subscriber = Participant(
+            id="successful",
+            name="Charlie",
+            on_track_published=AsyncMock(),
+            on_negotiation_needed=successful_negotiation,
+        )
+
+        await room.add_participant(publisher)
+        await room.add_participant(failed_subscriber)
+        await room.add_participant(successful_subscriber)
+        await room.activate_participant_media(failed_subscriber.id, [])
+        await room.activate_participant_media(successful_subscriber.id, [])
+
+        affected = await room.publish_track(publisher.id, FakeTrack("camera"))
+
+        assert affected == {successful_subscriber.id}
+        assert failed_tracks[0].stopped is True
+        failed_negotiation.assert_not_called()
+        successful_negotiation.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_unpublish_isolates_subscriber_failure(self, fake_media):
+        room = Room("room-1")
+        room.relay = FakeRelay()
+
+        async def fail_unsubscription(*_args):
+            raise RuntimeError("subscriber failed")
+
+        failed_negotiation = MagicMock()
+        successful_negotiation = MagicMock()
+        publisher = Participant(id="publisher", name="Alice")
+        failed_subscriber = Participant(
+            id="failed",
+            name="Bob",
+            on_track_published=AsyncMock(),
+            on_track_unpublished=fail_unsubscription,
+            on_negotiation_needed=failed_negotiation,
+        )
+        successful_subscriber = Participant(
+            id="successful",
+            name="Charlie",
+            on_track_published=AsyncMock(),
+            on_track_unpublished=AsyncMock(),
+            on_negotiation_needed=successful_negotiation,
+        )
+
+        await room.add_participant(publisher)
+        await room.add_participant(failed_subscriber)
+        await room.add_participant(successful_subscriber)
+        await room.activate_participant_media(failed_subscriber.id, [])
+        await room.activate_participant_media(successful_subscriber.id, [])
+        await room.publish_track(publisher.id, FakeTrack("camera"))
+        failed_negotiation.reset_mock()
+        successful_negotiation.reset_mock()
+
+        publication = room.publications[TrackKey(publisher.id, "camera")]
+        affected = await room.unpublish_track(publisher.id, "camera")
+
+        assert affected == {successful_subscriber.id}
+        assert publication.sink.stopped is True
+        assert publication.sink_track.stopped is True
+        failed_negotiation.assert_not_called()
+        successful_negotiation.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_negotiation_failure_does_not_stop_other_callbacks(self, fake_media):
+        room = Room("room-1")
+        room.relay = FakeRelay()
+
+        failed_negotiation = MagicMock(side_effect=RuntimeError("send failed"))
+        successful_negotiation = MagicMock()
+        publisher = Participant(id="publisher", name="Alice")
+        failed_subscriber = Participant(
+            id="failed",
+            name="Bob",
+            on_track_published=AsyncMock(),
+            on_negotiation_needed=failed_negotiation,
+        )
+        successful_subscriber = Participant(
+            id="successful",
+            name="Charlie",
+            on_track_published=AsyncMock(),
+            on_negotiation_needed=successful_negotiation,
+        )
+
+        await room.add_participant(publisher)
+        await room.add_participant(failed_subscriber)
+        await room.add_participant(successful_subscriber)
+        await room.activate_participant_media(failed_subscriber.id, [])
+        await room.activate_participant_media(successful_subscriber.id, [])
+
+        affected = await room.publish_track(publisher.id, FakeTrack("camera"))
+
+        assert affected == {failed_subscriber.id, successful_subscriber.id}
+        failed_negotiation.assert_called_once_with()
+        successful_negotiation.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_room_update_failure_does_not_stop_other_callbacks(self):
+        room = Room("room-1")
+        failed_update = MagicMock(side_effect=RuntimeError("send failed"))
+        successful_update = MagicMock()
+        failed_participant = Participant(
+            id="failed",
+            name="Alice",
+            on_room_updated=failed_update,
+        )
+        successful_participant = Participant(
+            id="successful",
+            name="Bob",
+            on_room_updated=successful_update,
+        )
+
+        await room.add_participant(failed_participant)
+        await room.add_participant(successful_participant)
+
+        await room.notify_room_updated()
+
+        failed_update.assert_called_once_with(room)
+        successful_update.assert_called_once_with(room)
+
+    @pytest.mark.asyncio
+    async def test_unpublish_cannot_overtake_publish(self, fake_media):
+        room = Room("room-1")
+        room.relay = FakeRelay()
+        publish_started = asyncio.Event()
+        allow_publish = asyncio.Event()
+        operations = []
+
+        async def publish_track(*_args):
+            operations.append("publish-started")
+            publish_started.set()
+            await allow_publish.wait()
+            operations.append("publish-finished")
+
+        async def unpublish_track(*_args):
+            operations.append("unpublished")
+
+        def request_negotiation():
+            operations.append("negotiated")
+
+        publisher = Participant(id="publisher", name="Alice")
+        subscriber = Participant(
+            id="subscriber",
+            name="Bob",
+            on_track_published=publish_track,
+            on_track_unpublished=unpublish_track,
+            on_negotiation_needed=request_negotiation,
+        )
+
+        await room.add_participant(publisher)
+        await room.add_participant(subscriber)
+        await room.activate_participant_media(subscriber.id, [])
+
+        publishing = asyncio.create_task(
+            room.publish_track(publisher.id, FakeTrack("camera"))
+        )
+        await publish_started.wait()
+
+        unpublishing = asyncio.create_task(room.unpublish_track(publisher.id, "camera"))
+        await asyncio.sleep(0)
+
+        assert unpublishing.done() is False
+        assert TrackKey(publisher.id, "camera") in room.publications
+        assert operations == ["publish-started"]
+
+        allow_publish.set()
+        await asyncio.gather(publishing, unpublishing)
+
+        assert operations == [
+            "publish-started",
+            "publish-finished",
+            "negotiated",
+            "unpublished",
+            "negotiated",
+        ]
 
 
 class TestRoomLifecycle:
