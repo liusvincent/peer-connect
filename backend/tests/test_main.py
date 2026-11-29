@@ -53,16 +53,17 @@ async def test_shutdown_timeout_still_attempts_room_cleanup(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_sigterm_triggers_graceful_shutdown(monkeypatch):
+async def test_shutdown_signals_trigger_graceful_shutdown(monkeypatch):
     server = MagicMock()
     room_manager = MagicMock(spec=RoomManager)
     configuration = MagicMock()
     shutdown = AsyncMock()
     loop = asyncio.get_running_loop()
     remove_signal_handler = MagicMock()
+    installed_signals = []
 
     def add_signal_handler(received_signal, callback):
-        assert received_signal is signal.SIGTERM
+        installed_signals.append(received_signal)
         callback()
 
     monkeypatch.setattr(loop, "add_signal_handler", add_signal_handler)
@@ -78,5 +79,9 @@ async def test_sigterm_triggers_graceful_shutdown(monkeypatch):
 
     await main.main()
 
+    assert installed_signals == [signal.SIGINT, signal.SIGTERM]
     shutdown.assert_awaited_once_with(server, set(), room_manager)
-    remove_signal_handler.assert_called_once_with(signal.SIGTERM)
+    assert [call.args[0] for call in remove_signal_handler.call_args_list] == [
+        signal.SIGINT,
+        signal.SIGTERM,
+    ]

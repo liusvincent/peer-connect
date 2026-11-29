@@ -85,11 +85,12 @@ async def main():
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
-    signal_handler_installed = False
+    installed_signals = []
 
     try:
-        loop.add_signal_handler(signal.SIGTERM, stop_event.set)
-        signal_handler_installed = True
+        for shutdown_signal in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(shutdown_signal, stop_event.set)
+            installed_signals.append(shutdown_signal)
     except NotImplementedError:
         # asyncio signal handlers are unavailable on Windows.
         pass
@@ -97,8 +98,8 @@ async def main():
     try:
         await stop_event.wait()
     finally:
-        if signal_handler_installed:
-            loop.remove_signal_handler(signal.SIGTERM)
+        for shutdown_signal in installed_signals:
+            loop.remove_signal_handler(shutdown_signal)
 
         logger.info("Shutting down WebTransport server")
 
