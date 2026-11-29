@@ -86,8 +86,19 @@ class WebRTCReady(ClientEventBase):
     type: Literal["webrtc-ready"] = "webrtc-ready"
 
 
+class WebRTCIceCandidateInfo(BaseModel):
+    candidate: str
+    sdp_mid: str | None
+    sdp_m_line_index: int | None
+
+
+class WebRTCIceCandidate(ClientEventBase):
+    type: Literal["webrtc-ice-candidate"] = "webrtc-ice-candidate"
+    candidate: WebRTCIceCandidateInfo | None
+
+
 ClientEvent = Annotated[
-    WebRTCReady,
+    WebRTCReady | WebRTCIceCandidate,
     Field(discriminator="type"),
 ]
 

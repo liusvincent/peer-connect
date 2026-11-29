@@ -12,6 +12,7 @@ from messages import (
     WebRTCOfferRequest,
     WebRTCAnswerResponse,
     WebRTCOfferNeeded,
+    WebRTCIceCandidate,
     CreateUserResponse,
     RoomUpdated,
 )
@@ -128,6 +129,26 @@ class MeetingHandler:
         return WebRTCAnswerResponse(
             request_id=request.request_id, sdp=answer_sdp, media_info=outgoing_media
         )
+
+    async def handle_webrtc_ice_candidate(
+        self,
+        event: WebRTCIceCandidate,
+    ) -> None:
+        self._require_state(MeetingState.IN_ROOM, MeetingState.MEDIA_ACTIVE)
+        webrtc = self._require_webrtc()
+        candidate = event.candidate
+
+        try:
+            await webrtc.add_ice_candidate(
+                candidate.candidate if candidate else None,
+                candidate.sdp_mid if candidate else None,
+                candidate.sdp_m_line_index if candidate else None,
+            )
+        except ValueError as error:
+            raise ApplicationError(
+                ErrorCode.INVALID_MESSAGE,
+                detail="Invalid ICE candidate",
+            ) from error
 
     async def _publish_track(self, track: MediaStreamTrack):
         """Callback helper function: for WebRTCSession

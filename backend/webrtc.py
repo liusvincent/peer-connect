@@ -7,6 +7,7 @@ from aiortc import (
     RTCConfiguration,
     RTCIceServer,
 )
+from aiortc.sdp import candidate_from_sdp
 
 from typing import Callable, Awaitable
 from dataclasses import dataclass
@@ -138,6 +139,29 @@ class WebRTCSession:
             media = self._get_outgoing_media()
 
             return self.pc.localDescription.sdp, media
+
+    async def add_ice_candidate(
+        self,
+        candidate_sdp: str | None,
+        sdp_mid: str | None = None,
+        sdp_m_line_index: int | None = None,
+    ) -> None:
+        """Add a browser ICE candidate, or signal end-of-candidates."""
+        async with self.negotiation_lock:
+            if self.closed:
+                raise RuntimeError("WebRTC session is closed")
+
+            if candidate_sdp is None:
+                await self.pc.addIceCandidate(None)
+                return
+
+            try:
+                candidate = candidate_from_sdp(candidate_sdp.removeprefix("candidate:"))
+                candidate.sdpMid = sdp_mid
+                candidate.sdpMLineIndex = sdp_m_line_index
+                await self.pc.addIceCandidate(candidate)
+            except (AssertionError, IndexError, TypeError, ValueError) as error:
+                raise ValueError("Invalid ICE candidate") from error
 
     async def add_remote_participant_track(
         self,

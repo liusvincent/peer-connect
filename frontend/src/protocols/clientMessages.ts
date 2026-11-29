@@ -45,6 +45,17 @@ export type WebRTCReady = ClientEventBase & {
   type: "webrtc-ready";
 };
 
-export type ClientEvent = WebRTCReady;
+export type WebRTCIceCandidatePayload = {
+  candidate: string;
+  sdp_mid: string | null;
+  sdp_m_line_index: number | null;
+};
+
+export type WebRTCIceCandidate = ClientEventBase & {
+  type: "webrtc-ice-candidate";
+  candidate: WebRTCIceCandidatePayload | null;
+};
+
+export type ClientEvent = WebRTCReady | WebRTCIceCandidate;
 
 export type ClientMessage = ClientRequest | ClientEvent;

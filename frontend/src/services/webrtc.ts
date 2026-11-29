@@ -1,4 +1,5 @@
 import type { MediaHint } from "../types/models";
+import type { WebRTCIceCandidatePayload } from "../protocols";
 
 export type RemoteTrackInfo = {
   track: MediaStreamTrack;
@@ -9,12 +10,18 @@ export type RemoteTrackInfo = {
 type WebRTCSessionOptions = {
   onRemoteTrack: (media: RemoteTrackInfo) => void;
   onConnectionStateChange?: (state: RTCPeerConnectionState) => void;
+  onIceCandidateError?: (error: unknown) => void;
 };
+
+type SendIceCandidate = (
+  candidate: WebRTCIceCandidatePayload | null,
+) => Promise<void>;
 
 export interface WebRTCSession {
   addLocalStream: (localStream: MediaStream) => void;
   handleReceivingTransceivers: (media: MediaHint[]) => void;
   createOffer: () => Promise<string>;
+  startIceCandidateSignaling: (sendCandidate: SendIceCandidate) => void;
   applyAnswer: (sdp: string) => Promise<void>;
   close: () => void;
 };
@@ -27,6 +34,10 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
   });
 
   let closed = false;
+  let sendIceCandidate: SendIceCandidate | null = null;
+  let iceCandidateSendFailed = false;
+  let iceCandidateSendChain = Promise.resolve();
+  const pendingIceCandidates: (WebRTCIceCandidatePayload | null)[] = [];
 
   pc.addEventListener("track", (event) => {
     options.onRemoteTrack({
@@ -49,7 +60,20 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
   });
 
   pc.addEventListener("icecandidate", (event) => {
-    console.log("ICE candidate:", event.candidate?.candidate ?? "complete");
+    // Wait for the final null event before signaling end-of-candidates.
+    if (event.candidate && !event.candidate.candidate) {
+      return;
+    }
+
+    const candidate = event.candidate
+      ? {
+          candidate: event.candidate.candidate,
+          sdp_mid: event.candidate.sdpMid,
+          sdp_m_line_index: event.candidate.sdpMLineIndex,
+        }
+      : null;
+
+    queueIceCandidate(candidate);
   });
 
   pc.addEventListener("icecandidateerror", (event) => {
@@ -57,6 +81,45 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
   });
 
   let localStreamAdded = false;
+
+  function queueIceCandidate(
+    candidate: WebRTCIceCandidatePayload | null,
+  ): void {
+    if (closed || iceCandidateSendFailed) {
+      return;
+    }
+
+    if (!sendIceCandidate) {
+      pendingIceCandidates.push(candidate);
+      return;
+    }
+
+    iceCandidateSendChain = iceCandidateSendChain
+      .then(() => sendIceCandidate?.(candidate))
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        iceCandidateSendFailed = true;
+        options.onIceCandidateError?.(error);
+      });
+  }
+
+  function startIceCandidateSignaling(
+    handler: SendIceCandidate,
+  ): void {
+    if (closed) {
+      throw new Error("WebRTC session has already closed");
+    }
+
+    if (sendIceCandidate) {
+      throw new Error("ICE candidate signaling has already started");
+    }
+
+    sendIceCandidate = handler;
+
+    for (const candidate of pendingIceCandidates.splice(0)) {
+      queueIceCandidate(candidate);
+    }
+  }
 
   function addLocalStream(localStream: MediaStream): void {
     if (closed) {
@@ -96,41 +159,10 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     }
   }
 
-  function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
-    if (pc.iceGatheringState === "complete") {
-      return Promise.resolve();
-    }
-
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        pc.removeEventListener("icegatheringstatechange", handleGathering);
-        pc.removeEventListener("connectionstatechange", handleConnection);
-      };
-
-      const handleGathering = () => {
-        if (pc.iceGatheringState === "complete") {
-          cleanup();
-          resolve();
-        }
-      };
-
-      const handleConnection = () => {
-        if (pc.connectionState === "closed") {
-          cleanup();
-          reject(new Error("Peer connection closed during ICE gathering"));
-        }
-      };
-
-      pc.addEventListener("icegatheringstatechange", handleGathering);
-      pc.addEventListener("connectionstatechange", handleConnection);
-    });
-  }
-  
   async function createOffer(): Promise<string> {
     try {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      await waitForIceGathering(pc);
 
       if (!pc.localDescription) {
         throw new Error("WebRTC local description was not created");
@@ -163,6 +195,9 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     if (closed) return;
     
     closed = true;
+    iceCandidateSendFailed = true;
+    sendIceCandidate = null;
+    pendingIceCandidates.length = 0;
 
     for (const receiver of pc.getReceivers()) {
       receiver.track?.stop();
@@ -175,6 +210,7 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     addLocalStream,
     handleReceivingTransceivers,
     createOffer,
+    startIceCandidateSignaling,
     applyAnswer,
     close,
   };

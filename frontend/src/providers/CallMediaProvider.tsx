@@ -104,6 +104,10 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
       onConnectionStateChange(state) {
         handleConnectionStateChange(state);
       },
+      onIceCandidateError(error) {
+        console.error("Failed to signal ICE candidate", error);
+        endFailedSession(session);
+      },
     });
 
     sessionRef.current = session;
@@ -122,6 +126,14 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
       } satisfies ClientRequest;
 
       const answer = await transport.request(message);
+
+      session.startIceCandidateSignaling((candidate) =>
+        transport.sendEvent({
+          type: "webrtc-ice-candidate",
+          event_id: crypto.randomUUID(),
+          candidate,
+        }),
+      );
 
       subscriptionsByMidRef.current = createSubscriptionMap(answer.media_info);
 

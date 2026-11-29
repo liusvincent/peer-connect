@@ -18,6 +18,8 @@ from messages import (
     WebRTCAnswerResponse,
     WebRTCOfferNeeded,
     WebRTCOfferRequest,
+    WebRTCIceCandidate,
+    WebRTCIceCandidateInfo,
 )
 from rooms import RoomManager
 from webrtc import WebRTCSession
@@ -59,6 +61,37 @@ def latest_offer_needed(messages: list[object]) -> WebRTCOfferNeeded:
     )
 
 
+def extract_ice_candidates(
+    sdp: str,
+) -> tuple[str, list[WebRTCIceCandidateInfo]]:
+    lines = []
+    candidates = []
+    media_line_index = -1
+    media_mid = None
+
+    for line in sdp.splitlines():
+        if line.startswith("m="):
+            media_line_index += 1
+            media_mid = None
+        elif line.startswith("a=mid:"):
+            media_mid = line.removeprefix("a=mid:")
+        elif line.startswith("a=candidate:"):
+            candidates.append(
+                WebRTCIceCandidateInfo(
+                    candidate=line.removeprefix("a="),
+                    sdp_mid=media_mid,
+                    sdp_m_line_index=media_line_index,
+                )
+            )
+            continue
+        elif line == "a=end-of-candidates":
+            continue
+
+        lines.append(line)
+
+    return "\r\n".join(lines) + "\r\n", candidates
+
+
 async def negotiate(
     client: RTCPeerConnection,
     handler: MeetingHandler,
@@ -66,15 +99,38 @@ async def negotiate(
 ) -> WebRTCAnswerResponse:
     offer = await client.createOffer()
     await client.setLocalDescription(offer)
+    offer_sdp = client.localDescription.sdp
+    candidates = []
+
+    if client.remoteDescription is None:
+        offer_sdp, candidates = extract_ice_candidates(offer_sdp)
 
     response = await handler.handle_webrtc_offer(
         WebRTCOfferRequest(
             type="webrtc-offer",
             request_id=request_id,
-            sdp=client.localDescription.sdp,
+            sdp=offer_sdp,
         )
     )
     assert isinstance(response, WebRTCAnswerResponse)
+
+    for index, candidate in enumerate(candidates):
+        await handler.handle_webrtc_ice_candidate(
+            WebRTCIceCandidate(
+                type="webrtc-ice-candidate",
+                event_id=f"{request_id}-candidate-{index}",
+                candidate=candidate,
+            )
+        )
+
+    if candidates:
+        await handler.handle_webrtc_ice_candidate(
+            WebRTCIceCandidate(
+                type="webrtc-ice-candidate",
+                event_id=f"{request_id}-end-of-candidates",
+                candidate=None,
+            )
+        )
 
     await client.setRemoteDescription(
         RTCSessionDescription(sdp=response.sdp, type="answer")

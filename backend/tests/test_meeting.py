@@ -8,6 +8,8 @@ from messages import (
     CreateRoomRequest,
     CreateUserRequest,
     JoinRoomRequest,
+    WebRTCIceCandidate,
+    WebRTCIceCandidateInfo,
     WebRTCOfferRequest,
 )
 from rooms import Participant, Room, RoomManager
@@ -253,6 +255,74 @@ class TestWebRTCOffers:
         assert error.value.detail == "WebRTC negotiation timed out"
         assert handler.closed is True
         webrtc.close.assert_awaited_once_with()
+
+
+class TestWebRTCIceCandidates:
+    @pytest.mark.asyncio
+    async def test_candidate_is_forwarded_to_webrtc_session(self):
+        handler = make_meeting()
+        webrtc = MagicMock(spec=WebRTCSession)
+        webrtc.closed = False
+        webrtc.pc = MagicMock(connectionState="connecting")
+        handler.participant = make_participant()
+        handler.state = MeetingState.IN_ROOM
+        handler.webrtc = webrtc
+        event = WebRTCIceCandidate(
+            event_id="event-1",
+            candidate=WebRTCIceCandidateInfo(
+                candidate="candidate:1 1 udp 1 127.0.0.1 5000 typ host",
+                sdp_mid="0",
+                sdp_m_line_index=0,
+            ),
+        )
+
+        await handler.handle_webrtc_ice_candidate(event)
+
+        webrtc.add_ice_candidate.assert_awaited_once_with(
+            event.candidate.candidate,
+            event.candidate.sdp_mid,
+            event.candidate.sdp_m_line_index,
+        )
+
+    @pytest.mark.asyncio
+    async def test_end_of_candidates_is_forwarded_to_webrtc_session(self):
+        handler = make_meeting()
+        webrtc = MagicMock(spec=WebRTCSession)
+        webrtc.closed = False
+        webrtc.pc = MagicMock(connectionState="connecting")
+        handler.participant = make_participant()
+        handler.state = MeetingState.IN_ROOM
+        handler.webrtc = webrtc
+        event = WebRTCIceCandidate(event_id="event-1", candidate=None)
+
+        await handler.handle_webrtc_ice_candidate(event)
+
+        webrtc.add_ice_candidate.assert_awaited_once_with(None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_invalid_candidate_returns_safe_application_error(self):
+        handler = make_meeting()
+        webrtc = MagicMock(spec=WebRTCSession)
+        webrtc.closed = False
+        webrtc.pc = MagicMock(connectionState="connecting")
+        webrtc.add_ice_candidate.side_effect = ValueError("invalid")
+        handler.participant = make_participant()
+        handler.state = MeetingState.IN_ROOM
+        handler.webrtc = webrtc
+        event = WebRTCIceCandidate(
+            event_id="event-1",
+            candidate=WebRTCIceCandidateInfo(
+                candidate="invalid",
+                sdp_mid="0",
+                sdp_m_line_index=0,
+            ),
+        )
+
+        with pytest.raises(ApplicationError) as error:
+            await handler.handle_webrtc_ice_candidate(event)
+
+        assert error.value.code is ErrorCode.INVALID_MESSAGE
+        assert error.value.detail == "Invalid ICE candidate"
 
 
 class TestMediaActivation:

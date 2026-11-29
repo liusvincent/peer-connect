@@ -21,6 +21,8 @@ from messages import (
     LeaveRoomRequest,
     RequestErrorResponse,
     WebRTCOfferRequest,
+    WebRTCIceCandidate,
+    WebRTCIceCandidateInfo,
     WebRTCReady,
 )
 from rooms import RoomManager
@@ -476,6 +478,23 @@ class TestWebTransportSessionDispatch:
 
         session.meeting.handle_webrtc_ready.assert_awaited_once_with()
         session.send_message.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_dispatches_webrtc_ice_candidate_event(self, session):
+        session.meeting.handle_webrtc_ice_candidate = AsyncMock()
+        event = WebRTCIceCandidate(
+            event_id="event-1",
+            candidate=WebRTCIceCandidateInfo(
+                candidate="candidate:1 1 udp 1 127.0.0.1 5000 typ host",
+                sdp_mid="0",
+                sdp_m_line_index=0,
+            ),
+        )
+
+        response = await session.dispatch_event(event)
+
+        session.meeting.handle_webrtc_ice_candidate.assert_awaited_once_with(event)
+        assert response is None
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

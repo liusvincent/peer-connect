@@ -29,6 +29,7 @@ from messages import (
     RequestErrorResponse,
     WebRTCOfferRequest,
     WebRTCReady,
+    WebRTCIceCandidate,
     MessageErrorResponse,
     ClientEvent,
     ClientEventBase,
@@ -203,6 +204,9 @@ class WebTransportSession:
             match event:
                 case WebRTCReady():
                     await self.meeting.handle_webrtc_ready()
+                    return None
+                case WebRTCIceCandidate():
+                    await self.meeting.handle_webrtc_ice_candidate(event)
                     return None
 
         except ApplicationError as error:

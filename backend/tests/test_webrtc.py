@@ -209,6 +209,59 @@ async def test_offer_processing_times_out_and_releases_negotiation_lock(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_add_ice_candidate_converts_browser_candidate():
+    session = make_session()
+    session.pc.addIceCandidate = AsyncMock()
+
+    try:
+        await session.add_ice_candidate(
+            "candidate:1 1 udp 2122260223 192.0.2.1 5000 typ host",
+            sdp_mid="0",
+            sdp_m_line_index=0,
+        )
+
+        candidate = session.pc.addIceCandidate.await_args.args[0]
+
+        assert candidate.foundation == "1"
+        assert candidate.component == 1
+        assert candidate.protocol == "udp"
+        assert candidate.ip == "192.0.2.1"
+        assert candidate.port == 5000
+        assert candidate.type == "host"
+        assert candidate.sdpMid == "0"
+        assert candidate.sdpMLineIndex == 0
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_add_ice_candidate_accepts_end_of_candidates():
+    session = make_session()
+    session.pc.addIceCandidate = AsyncMock()
+
+    try:
+        await session.add_ice_candidate(None)
+
+        session.pc.addIceCandidate.assert_awaited_once_with(None)
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_add_ice_candidate_rejects_invalid_candidate():
+    session = make_session()
+    session.pc.addIceCandidate = AsyncMock()
+
+    try:
+        with pytest.raises(ValueError, match="Invalid ICE candidate"):
+            await session.add_ice_candidate("not-a-candidate")
+
+        session.pc.addIceCandidate.assert_not_awaited()
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
 async def test_real_peer_connection_exchanges_video_tracks():
     configuration = RTCConfiguration(iceServers=[])
     published_tracks: asyncio.Queue[MediaStreamTrack] = asyncio.Queue()

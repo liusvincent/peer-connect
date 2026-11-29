@@ -5,6 +5,7 @@ from errors import ErrorCode
 from messages import (
     CreateUserRequest,
     JoinRoomRequest,
+    WebRTCIceCandidate,
     parse_client_message,
     serialize_server_message,
 )
@@ -65,6 +66,39 @@ def test_parse_join_room_requires_room_id():
                 "room_id": "room-1",
             }
         )
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        {
+            "candidate": "candidate:1 1 udp 1 127.0.0.1 5000 typ host",
+            "sdp_mid": "0",
+            "sdp_m_line_index": 0,
+        },
+        None,
+    ],
+    ids=["candidate", "end-of-candidates"],
+)
+def test_parse_webrtc_ice_candidate_event(candidate):
+    message = parse_client_message(
+        {
+            "type": "webrtc-ice-candidate",
+            "event_id": "event-1",
+            "candidate": candidate,
+        }
+    )
+
+    assert isinstance(message, WebRTCIceCandidate)
+    assert message.event_id == "event-1"
+
+    if candidate is None:
+        assert message.candidate is None
+    else:
+        assert message.candidate is not None
+        assert message.candidate.candidate == candidate["candidate"]
+        assert message.candidate.sdp_mid == "0"
+        assert message.candidate.sdp_m_line_index == 0
 
 
 def test_joined_room_serialization_has_no_lobby_or_roles():
