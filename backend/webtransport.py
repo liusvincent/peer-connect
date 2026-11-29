@@ -383,10 +383,23 @@ class WebTransportProtocol(QuicConnectionProtocol):
             self._quic.send_ping(self._keepalive_id)
             self.transmit()
 
+    def _start_keepalive(self) -> None:
+        if self.keepalive_task is None or self.keepalive_task.done():
+            self.keepalive_task = self.spawn(self.keepalive())
+
+    async def _stop_keepalive(self) -> None:
+        task = self.keepalive_task
+        self.keepalive_task = None
+
+        if task is None or task is asyncio.current_task():
+            return
+
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
     def quic_event_received(self, event) -> None:
         if isinstance(event, ProtocolNegotiated):
             self.http = H3Connection(self._quic, enable_webtransport=True)
-            self.keepalive_task = self.spawn(self.keepalive())
 
         if isinstance(event, ConnectionTerminated):
             logger.info(
@@ -423,6 +436,7 @@ class WebTransportProtocol(QuicConnectionProtocol):
                 )
 
                 self.handlers[event.stream_id] = handler
+                self._start_keepalive()
 
                 self.http.send_headers(
                     stream_id=event.stream_id,
@@ -553,6 +567,9 @@ class WebTransportProtocol(QuicConnectionProtocol):
                 "WebTransport handler cleanup failed",
                 extra={"session_id": session_id},
             )
+
+        if not self.handlers:
+            await self._stop_keepalive()
 
     async def shutdown(self) -> None:
         """Stop protocol work and release every application-owned resource."""

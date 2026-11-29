@@ -8,7 +8,7 @@ from aioquic.h3.events import (
     HeadersReceived,
     WebTransportStreamDataReceived,
 )
-from aioquic.quic.events import ConnectionTerminated
+from aioquic.quic.events import ConnectionTerminated, ProtocolNegotiated
 
 import webtransport
 from errors import ApplicationError, ErrorCode
@@ -576,7 +576,20 @@ class TestWebTransportSessionDispatch:
 
 
 class TestWebTransportProtocolConnect:
-    def test_accepts_valid_connect(self, protocol, monkeypatch):
+    def test_protocol_negotiation_does_not_start_keepalive(
+        self,
+        protocol,
+        monkeypatch,
+    ):
+        protocol._quic = MagicMock()
+        monkeypatch.setattr(webtransport, "H3Connection", MagicMock())
+
+        protocol.quic_event_received(ProtocolNegotiated(alpn_protocol="h3"))
+
+        assert protocol.keepalive_task is None
+
+    @pytest.mark.asyncio
+    async def test_accepts_valid_connect(self, protocol, monkeypatch):
         handler = mock_handler()
         session_factory = MagicMock(return_value=handler)
         monkeypatch.setattr(
@@ -591,24 +604,28 @@ class TestWebTransportProtocolConnect:
             stream_ended=False,
         )
 
-        protocol.http_event_received(event)
+        try:
+            protocol.http_event_received(event)
 
-        session_factory.assert_called_once_with(
-            connection=protocol.http,
-            session_id=0,
-            transmit=protocol.transmit,
-            room_manager=protocol.room_manager,
-            request_termination=protocol.terminate_handler,
-        )
-        assert protocol.handlers[0] is handler
-        protocol.http.send_headers.assert_called_once_with(
-            stream_id=0,
-            headers=[
-                (b":status", b"200"),
-                (b"sec-webtransport-http3-draft", b"draft02"),
-            ],
-        )
-        protocol.transmit.assert_called_once_with()
+            session_factory.assert_called_once_with(
+                connection=protocol.http,
+                session_id=0,
+                transmit=protocol.transmit,
+                room_manager=protocol.room_manager,
+                request_termination=protocol.terminate_handler,
+            )
+            assert protocol.handlers[0] is handler
+            assert protocol.keepalive_task is not None
+            protocol.http.send_headers.assert_called_once_with(
+                stream_id=0,
+                headers=[
+                    (b":status", b"200"),
+                    (b"sec-webtransport-http3-draft", b"draft02"),
+                ],
+            )
+            protocol.transmit.assert_called_once_with()
+        finally:
+            await protocol.shutdown()
 
     @pytest.mark.parametrize(
         "headers",
@@ -781,6 +798,38 @@ class TestWebTransportProtocolClosing:
         await protocol.close_handler(7)
 
         handler.close.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_closing_one_of_multiple_sessions_keeps_keepalive(self, protocol):
+        first = mock_handler()
+        second = mock_handler()
+        protocol.handlers = {1: first, 2: second}
+        keepalive = protocol.spawn(protocol.keepalive())
+        protocol.keepalive_task = keepalive
+
+        assert keepalive is not None
+
+        await protocol.close_handler(1)
+
+        assert protocol.keepalive_task is keepalive
+        assert keepalive.done() is False
+
+        await protocol.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_closing_final_session_stops_keepalive(self, protocol):
+        handler = mock_handler()
+        protocol.handlers[7] = handler
+        keepalive = protocol.spawn(protocol.keepalive())
+        protocol.keepalive_task = keepalive
+
+        assert keepalive is not None
+
+        await protocol.close_handler(7)
+
+        assert protocol.keepalive_task is None
+        assert keepalive.cancelled()
+        assert protocol.closed is False
 
     @pytest.mark.asyncio
     async def test_shutdown_closes_all_handlers(self, protocol):
