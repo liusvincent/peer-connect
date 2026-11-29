@@ -329,6 +329,7 @@ async def test_add_ice_candidate_rejects_invalid_candidate():
 
 
 @pytest.mark.asyncio
+@pytest.mark.integration
 async def test_real_peer_connection_exchanges_video_tracks():
     configuration = RTCConfiguration(iceServers=[])
     published_tracks: asyncio.Queue[MediaStreamTrack] = asyncio.Queue()
@@ -385,6 +386,7 @@ async def test_real_peer_connection_exchanges_video_tracks():
 
 
 @pytest.mark.asyncio
+@pytest.mark.integration
 async def test_real_renegotiation_reuses_anonymous_receiving_capacity():
     configuration = RTCConfiguration(iceServers=[])
     session = WebRTCSession(
@@ -501,6 +503,7 @@ async def test_real_renegotiation_reuses_anonymous_receiving_capacity():
 
 
 @pytest.mark.asyncio
+@pytest.mark.integration
 async def test_real_renegotiation_reuses_audio_slot_with_decoded_frames():
     configuration = RTCConfiguration(iceServers=[])
     session = WebRTCSession(

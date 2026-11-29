@@ -25,6 +25,9 @@ from rooms import RoomManager
 from webrtc import WebRTCSession
 
 
+pytestmark = pytest.mark.integration
+
+
 def attach_local_webrtc(
     handler: MeetingHandler,
     configuration: RTCConfiguration,
