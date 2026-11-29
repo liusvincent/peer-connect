@@ -452,6 +452,7 @@ class TestWebTransportSessionDispatch:
         expected = CreateUserResponse(
             request_id="request-1",
             id="user-1",
+            ice_servers=[],
         )
         session.meeting.handle_create_user = AsyncMock(return_value=expected)
         session.send_message = MagicMock()

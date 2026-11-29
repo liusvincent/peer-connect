@@ -21,6 +21,7 @@ export type WebTransportUser = {
 type WebTransportContextValue = {
   status: WebTransportStatus;
   user: WebTransportUser | null;
+  iceServers: RTCIceServer[];
 
   connect: (userName: string) => Promise<void>;
   disconnect: () => Promise<void>;

@@ -98,6 +98,7 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
 
   async function startSession(): Promise<WebRTCSession> {
     const session = createWebRTCSession({
+      iceServers: transport.iceServers,
       onRemoteTrack(media) {
         handleRemoteTrack(media);
       },

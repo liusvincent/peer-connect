@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiortc import (
@@ -12,6 +12,7 @@ from aiortc import (
 )
 
 import settings
+import webrtc
 from webrtc import WebRTCSession
 
 
@@ -28,6 +29,35 @@ def make_session() -> WebRTCSession:
         unpublish_track=AsyncMock(),
         on_terminate=AsyncMock(),
     )
+
+
+def test_default_configuration_uses_configured_stun_servers(monkeypatch):
+    peer_connection = MagicMock()
+    peer_connection.on.side_effect = lambda _event: lambda handler: handler
+    peer_connection_factory = MagicMock(return_value=peer_connection)
+    monkeypatch.setattr(webrtc, "RTCPeerConnection", peer_connection_factory)
+    monkeypatch.setattr(
+        settings,
+        "STUN_URLS",
+        (
+            "stun:stun-1.example.com:3478",
+            "stun:stun-2.example.com:3478",
+        ),
+    )
+
+    WebRTCSession(
+        publish_track=AsyncMock(),
+        unpublish_track=AsyncMock(),
+        on_terminate=AsyncMock(),
+    )
+
+    configuration = peer_connection_factory.call_args.kwargs["configuration"]
+
+    assert len(configuration.iceServers) == 1
+    assert configuration.iceServers[0].urls == [
+        "stun:stun-1.example.com:3478",
+        "stun:stun-2.example.com:3478",
+    ]
 
 
 async def negotiate(

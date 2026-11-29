@@ -69,11 +69,11 @@ class WebRTCSession:
     ) -> None:
         if configuration is None:
             configuration = RTCConfiguration(
-                iceServers=[
-                    RTCIceServer(
-                        urls=["stun:stun.l.google.com:19302"],
-                    ),
-                ],
+                iceServers=(
+                    [RTCIceServer(urls=list(settings.STUN_URLS))]
+                    if settings.STUN_URLS
+                    else []
+                ),
             )
 
         self.pc = RTCPeerConnection(configuration=configuration)

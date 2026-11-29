@@ -8,6 +8,7 @@ export type RemoteTrackInfo = {
 };
 
 type WebRTCSessionOptions = {
+  iceServers: RTCIceServer[];
   onRemoteTrack: (media: RemoteTrackInfo) => void;
   onConnectionStateChange?: (state: RTCPeerConnectionState) => void;
   onIceCandidateError?: (error: unknown) => void;
@@ -28,9 +29,7 @@ export interface WebRTCSession {
 
 export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSession {
   const pc = new RTCPeerConnection({
-    iceServers: [
-      { urls: "stun:stun.l.google.com:19302" }
-    ]
+    iceServers: options.iceServers,
   });
 
   let closed = false;

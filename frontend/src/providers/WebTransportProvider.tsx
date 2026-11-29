@@ -19,11 +19,13 @@ import type {
   ClientRequest,
   ClientEvent,
   ServerEvent,
+  IceServerInfo,
 } from "../protocols";
 
 export function WebTransportProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<WebTransportStatus>("disconnected");
   const [user, setUser] = useState<WebTransportUser | null>(null);
+  const [iceServers, setIceServers] = useState<RTCIceServer[]>([]);
 
   const connectedRef = useRef(false);
   const connectionPromiseRef = useRef<Promise<void> | null>(null);
@@ -64,6 +66,7 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
       connectedRef.current = true;
 
       setUser({ id: response.id, name: userName });
+      setIceServers(response.ice_servers.map(toRTCIceServer));
       setStatus("connected");
     } catch (err) {
       await disconnectWebTransport(err);
@@ -79,6 +82,7 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
     connectedRef.current = false;
 
     setUser(null);
+    setIceServers([]);
     setStatus("disconnected");
   }
 
@@ -118,6 +122,7 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
       value={{
         status,
         user,
+        iceServers,
         connect,
         disconnect,
         request,
@@ -128,4 +133,12 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
       {children}
     </WebTransportContext.Provider>
   );
+}
+
+function toRTCIceServer(server: IceServerInfo): RTCIceServer {
+  return {
+    urls: server.urls,
+    ...(server.username ? { username: server.username } : {}),
+    ...(server.credential ? { credential: server.credential } : {}),
+  };
 }

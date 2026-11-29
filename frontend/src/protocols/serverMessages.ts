@@ -10,9 +10,16 @@ export type WebRTCAnswerResponse = ServerResponseBase & {
   media_info: MediaInfo[];
 };
 
+export type IceServerInfo = {
+  urls: string[];
+  username: string | null;
+  credential: string | null;
+};
+
 export type CreateUserResponse = ServerResponseBase & {
   type: "user-answer";
   id: string;
+  ice_servers: IceServerInfo[];
 };
 
 export type RequestErrorResponse = ServerResponseBase & {

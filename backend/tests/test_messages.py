@@ -165,3 +165,43 @@ def test_serialize_request_error():
         "request_id": "request-1",
         "message": "The requested room no longer exists",
     }
+
+
+def test_serialize_user_response_with_ice_servers():
+    result = serialize_server_message(
+        {
+            "type": "user-answer",
+            "request_id": "request-1",
+            "id": "user-1",
+            "ice_servers": [
+                {
+                    "urls": ["stun:stun.example.com:3478"],
+                    "username": None,
+                    "credential": None,
+                },
+                {
+                    "urls": ["turn:turn.example.com:3478?transport=udp"],
+                    "username": "4600:user-1",
+                    "credential": "temporary-credential",
+                },
+            ],
+        }
+    )
+
+    assert result == {
+        "type": "user-answer",
+        "request_id": "request-1",
+        "id": "user-1",
+        "ice_servers": [
+            {
+                "urls": ["stun:stun.example.com:3478"],
+                "username": None,
+                "credential": None,
+            },
+            {
+                "urls": ["turn:turn.example.com:3478?transport=udp"],
+                "username": "4600:user-1",
+                "credential": "temporary-credential",
+            },
+        ],
+    }

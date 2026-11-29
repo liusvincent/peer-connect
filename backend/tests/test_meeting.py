@@ -11,6 +11,7 @@ from messages import (
     WebRTCIceCandidate,
     WebRTCIceCandidateInfo,
     WebRTCOfferRequest,
+    IceServerInfo,
 )
 from rooms import Participant, Room, RoomManager
 from webrtc import WebRTCSession
@@ -361,10 +362,13 @@ class TestMediaActivation:
 
 class TestRoomRequests:
     @pytest.mark.asyncio
-    async def test_create_user_transitions_to_identified(self):
+    async def test_create_user_transitions_to_identified(self, monkeypatch):
         handler = make_meeting()
+        ice_servers = [IceServerInfo(urls=["stun:stun.example.com:3478"])]
+        create_ice_servers = MagicMock(return_value=ice_servers)
+        monkeypatch.setattr("meeting.create_client_ice_servers", create_ice_servers)
 
-        await handler.handle_create_user(
+        response = await handler.handle_create_user(
             CreateUserRequest(
                 type="create-user",
                 request_id="request-1",
@@ -374,6 +378,9 @@ class TestRoomRequests:
 
         assert handler.state is MeetingState.IDENTIFIED
         assert handler.participant is not None
+        assert response.id == handler.participant.id
+        assert response.ice_servers == ice_servers
+        create_ice_servers.assert_called_once_with(handler.participant.id)
 
     @pytest.mark.asyncio
     async def test_room_request_before_create_user_is_rejected(self):

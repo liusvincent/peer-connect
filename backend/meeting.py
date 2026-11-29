@@ -19,6 +19,7 @@ from messages import (
 
 from rooms import Participant, RoomManager, Room
 from errors import ApplicationError, ErrorCode
+from ice_servers import create_client_ice_servers
 from aiortc import MediaStreamTrack
 from webrtc import WebRTCSession
 from typing import Callable, Awaitable
@@ -200,6 +201,7 @@ class MeetingHandler:
         return CreateUserResponse(
             request_id=request.request_id,
             id=user_id,
+            ice_servers=create_client_ice_servers(user_id),
         )
 
     async def _subscribe_to_track(

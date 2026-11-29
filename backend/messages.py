@@ -34,6 +34,12 @@ class MediaSubscriptionInfo(MediaSubscriptionHint):
     mid: str
 
 
+class IceServerInfo(BaseModel):
+    urls: list[str]
+    username: str | None = None
+    credential: str | None = None
+
+
 # Client Request
 
 
@@ -125,6 +131,7 @@ class WebRTCAnswerResponse(ServerResponseBase):
 class CreateUserResponse(ServerResponseBase):
     type: Literal["user-answer"] = "user-answer"
     id: str
+    ice_servers: list[IceServerInfo]
 
 
 class JoinedRoomResponse(ServerResponseBase):
