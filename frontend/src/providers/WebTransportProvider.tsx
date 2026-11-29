@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type ReactNode,
@@ -125,6 +126,19 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
     listener: (event: ServerEvent) => void | Promise<void>,
   ): () => void {
     return listenToServerEvent(listener);
+  }, []);
+
+  useEffect(() => {
+    function handlePageHide(): void {
+      void disconnectWebTransport();
+    }
+
+    window.addEventListener("pagehide", handlePageHide);
+
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      void disconnectWebTransport();
+    };
   }, []);
 
   return (

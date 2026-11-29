@@ -167,6 +167,10 @@ describe("WebTransport service", () => {
     await expectation;
     expect(currentTransport().writer.closed).toBe(true);
     expect(currentTransport().close).toHaveBeenCalledOnce();
+    expect(currentTransport().close).toHaveBeenCalledWith({
+      closeCode: 0,
+      reason: "client disconnected",
+    });
     expect(onClose).toHaveBeenCalledOnce();
   });
 

@@ -42,13 +42,6 @@ let transport: WebTransport | null = null;
 let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
 let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
-window.addEventListener("pagehide", () => {
-  transport?.close({
-    closeCode: 0,
-    reason: "page closed",
-  });
-});
-
 type CloseProviderHandler = (error?: unknown) => void;
 
 let closeHandler: CloseProviderHandler | null = null;
@@ -298,13 +291,16 @@ export async function disconnectWebTransport(err?: unknown): Promise<void> {
 
   rejectPendingRequests(new Error("WebTransport disconnected", { cause: err }));
 
+  oldTransport?.close({
+    closeCode: 0,
+    reason: "client disconnected",
+  });
+  oldCloseHandler?.(err);
+
   await Promise.allSettled([oldReader?.cancel(), oldWriter?.close()]);
 
   oldReader?.releaseLock();
   oldWriter?.releaseLock();
-  oldTransport?.close();
-
-  oldCloseHandler?.(err);
 }
 
 function rejectPendingRequests(err: Error): void {

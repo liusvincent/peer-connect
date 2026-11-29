@@ -119,4 +119,21 @@ describe("WebTransportProvider", () => {
     expect(result.current.user).toBeNull();
     expect(consoleError).toHaveBeenCalled();
   });
+
+  it("disconnects on page hide and removes the listener on unmount", () => {
+    const view = renderHook(() => useWebTransport(), {
+      wrapper: Wrapper,
+    });
+
+    window.dispatchEvent(new Event("pagehide"));
+    expect(serviceMocks.disconnect).toHaveBeenCalledOnce();
+
+    serviceMocks.disconnect.mockClear();
+    view.unmount();
+    expect(serviceMocks.disconnect).toHaveBeenCalledOnce();
+
+    serviceMocks.disconnect.mockClear();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(serviceMocks.disconnect).not.toHaveBeenCalled();
+  });
 });
