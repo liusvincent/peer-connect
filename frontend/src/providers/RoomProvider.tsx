@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { useMatch } from "react-router-dom";
 
 import { useWebTransport } from "../hooks/useWebTransport";
 import {
@@ -24,12 +31,19 @@ type PendingRoomOperation =
 
 export function RoomProvider({ children }: { children: ReactNode }) {
   const transport = useWebTransport();
-  const { listen: listenToTransport } = transport;
+  const {
+    disconnect: disconnectTransport,
+    listen: listenToTransport,
+    request: requestTransport,
+  } = transport;
+  const roomRoute = useMatch("/room/:roomId");
+  const currentRoomId = roomRoute?.params.roomId ?? null;
 
   const [room, setRoom] = useState<Room | null>(null);
   const [status, setStatus] = useState<RoomStatus>("idle");
   // Enforces single-flight behavior before a status update can re-render the UI.
   const pendingOperationRef = useRef<PendingRoomOperation | null>(null);
+  const previousRoomIdRef = useRef(currentRoomId);
 
   const activeRoom = transport.status === "disconnected" ? null : room;
   const activeStatus =
@@ -140,7 +154,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     });
   }
 
-  function leaveRoom(): Promise<void> {
+  const leaveRoom = useCallback(function leaveRoom(): Promise<void> {
     const pending = pendingOperationRef.current;
 
     if (pending?.kind === "leaving") {
@@ -166,10 +180,10 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       } satisfies ClientRequest;
 
       try {
-        await transport.request(message);
+        await requestTransport(message);
       } finally {
         setRoom(null);
-        await transport.disconnect();
+        await disconnectTransport();
       }
     })().finally(() => {
       if (pendingOperationRef.current?.promise === promise) {
@@ -180,7 +194,23 @@ export function RoomProvider({ children }: { children: ReactNode }) {
 
     pendingOperationRef.current = { kind: "leaving", promise };
     return promise;
-  }
+  }, [disconnectTransport, requestTransport, room]);
+
+  useEffect(() => {
+    const previousRoomId = previousRoomIdRef.current;
+    previousRoomIdRef.current = currentRoomId;
+
+    const leftRoomRoute =
+      previousRoomId !== null && previousRoomId !== currentRoomId;
+
+    if (!leftRoomRoute || !activeRoom || activeStatus !== "joined") {
+      return;
+    }
+
+    void leaveRoom().catch((err) => {
+      console.error("Could not leave the room during navigation", err);
+    });
+  }, [activeRoom, activeStatus, currentRoomId, leaveRoom]);
 
   return (
     <RoomContext.Provider
