@@ -4,6 +4,7 @@ from aioquic.asyncio import serve
 
 import asyncio
 import logging
+import signal
 
 import settings
 from webtransport import WebTransportProtocol
@@ -82,9 +83,23 @@ async def main():
     )
     logger.info("WebTransport server running on https://%s:%s/wt", host, port)
 
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    signal_handler_installed = False
+
     try:
-        await asyncio.Event().wait()
+        loop.add_signal_handler(signal.SIGTERM, stop_event.set)
+        signal_handler_installed = True
+    except NotImplementedError:
+        # asyncio signal handlers are unavailable on Windows.
+        pass
+
+    try:
+        await stop_event.wait()
     finally:
+        if signal_handler_installed:
+            loop.remove_signal_handler(signal.SIGTERM)
+
         logger.info("Shutting down WebTransport server")
 
         await shutdown_server(server, protocols, room_manager)

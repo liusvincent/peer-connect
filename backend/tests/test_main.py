@@ -1,4 +1,5 @@
 import asyncio
+import signal
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -49,3 +50,33 @@ async def test_shutdown_timeout_still_attempts_room_cleanup(monkeypatch):
 
     server.close.assert_called_once_with()
     room_manager.close.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_sigterm_triggers_graceful_shutdown(monkeypatch):
+    server = MagicMock()
+    room_manager = MagicMock(spec=RoomManager)
+    configuration = MagicMock()
+    shutdown = AsyncMock()
+    loop = asyncio.get_running_loop()
+    remove_signal_handler = MagicMock()
+
+    def add_signal_handler(received_signal, callback):
+        assert received_signal is signal.SIGTERM
+        callback()
+
+    monkeypatch.setattr(loop, "add_signal_handler", add_signal_handler)
+    monkeypatch.setattr(loop, "remove_signal_handler", remove_signal_handler)
+    monkeypatch.setattr(
+        main,
+        "QuicConfiguration",
+        MagicMock(return_value=configuration),
+    )
+    monkeypatch.setattr(main, "RoomManager", MagicMock(return_value=room_manager))
+    monkeypatch.setattr(main, "serve", AsyncMock(return_value=server))
+    monkeypatch.setattr(main, "shutdown_server", shutdown)
+
+    await main.main()
+
+    shutdown.assert_awaited_once_with(server, set(), room_manager)
+    remove_signal_handler.assert_called_once_with(signal.SIGTERM)
