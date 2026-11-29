@@ -1,4 +1,8 @@
 import { parseServerMessage } from "../protocols";
+import {
+  CONNECTION_SETUP_TIMEOUT_MS,
+  withTimeout,
+} from "../utils/withTimeout";
 
 import type {
   ServerMessage,
@@ -56,15 +60,29 @@ export async function connectWebTransport(onClose: CloseProviderHandler): Promis
     console.log(WEBTRANSPORT_URL)
     console.log("Creating WebTransport");
 
-    transport = new WebTransport(WEBTRANSPORT_URL, {
+    const currentTransport = new WebTransport(WEBTRANSPORT_URL, {
       serverCertificateHashes: [
         { algorithm: "sha-256", value: hash.buffer as ArrayBuffer },
       ],
     });
+    transport = currentTransport;
 
-    await transport.ready;
+    const stream = await withTimeout(
+      (async () => {
+        await currentTransport.ready;
+        return currentTransport.createBidirectionalStream();
+      })(),
+      CONNECTION_SETUP_TIMEOUT_MS,
+      "WebTransport connection timed out",
+    );
 
-    const stream = await transport.createBidirectionalStream();
+    if (transport !== currentTransport) {
+      currentTransport.close();
+      throw new DOMException(
+        "WebTransport connection was cancelled",
+        "AbortError",
+      );
+    }
 
     writer = stream.writable.getWriter();
     reader = stream.readable.getReader();

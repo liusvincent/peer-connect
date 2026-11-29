@@ -25,6 +25,10 @@ import {
   type ReceivingCapacity,
   createWebRTCSession,
 } from "../services/webrtc";
+import {
+  CONNECTION_SETUP_TIMEOUT_MS,
+  withTimeout,
+} from "../utils/withTimeout";
 
 export function CallMediaProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<CallMediaStatus>("idle");
@@ -245,9 +249,21 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
       });
       requireCurrentSession();
 
+      await withTimeout(
+        session.waitUntilConnected(),
+        CONNECTION_SETUP_TIMEOUT_MS,
+        "WebRTC connection timed out",
+      );
+      requireCurrentSession();
+
       return session;
     } catch (err) {
-      closeSession(session, "Could not connect to the call.");
+      closeSession(
+        session,
+        isTimeoutError(err)
+          ? "The call connection timed out."
+          : "Could not connect to the call.",
+      );
       throw err;
     }
   }, [
@@ -452,6 +468,10 @@ function receivingCapacity(media: MediaHint[]): ReceivingCapacity {
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
+}
+
+function isTimeoutError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "TimeoutError";
 }
 
 function addTrackToParticipant(

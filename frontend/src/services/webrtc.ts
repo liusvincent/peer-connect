@@ -28,6 +28,7 @@ export interface WebRTCSession {
   createOffer: () => Promise<string>;
   startIceCandidateSignaling: (sendCandidate: SendIceCandidate) => void;
   applyAnswer: (sdp: string) => Promise<void>;
+  waitUntilConnected: () => Promise<void>;
   close: () => void;
 };
 
@@ -41,6 +42,10 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
   let iceCandidateSendFailed = false;
   let iceCandidateSendChain = Promise.resolve();
   const pendingIceCandidates: (WebRTCIceCandidatePayload | null)[] = [];
+  const connectionWaiters = new Set<{
+    resolve: () => void;
+    reject: (error: Error) => void;
+  }>();
 
   pc.addEventListener("track", (event) => {
     options.onRemoteTrack({
@@ -51,6 +56,7 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
   });
 
   pc.addEventListener("connectionstatechange", () => {
+    settleConnectionWaiters();
     options.onConnectionStateChange?.(pc.connectionState);
   });
 
@@ -196,6 +202,45 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     }
   }
 
+  function waitUntilConnected(): Promise<void> {
+    if (pc.connectionState === "connected") {
+      return Promise.resolve();
+    }
+
+    if (
+      closed ||
+      pc.connectionState === "failed" ||
+      pc.connectionState === "closed"
+    ) {
+      return Promise.reject(new Error("WebRTC connection failed"));
+    }
+
+    return new Promise((resolve, reject) => {
+      connectionWaiters.add({ resolve, reject });
+    });
+  }
+
+  function settleConnectionWaiters(): void {
+    if (pc.connectionState === "connected") {
+      for (const waiter of connectionWaiters) {
+        waiter.resolve();
+      }
+      connectionWaiters.clear();
+      return;
+    }
+
+    if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+      rejectConnectionWaiters(new Error("WebRTC connection failed"));
+    }
+  }
+
+  function rejectConnectionWaiters(error: Error): void {
+    for (const waiter of connectionWaiters) {
+      waiter.reject(error);
+    }
+    connectionWaiters.clear();
+  }
+
   function close(): void {
     if (closed) return;
     
@@ -203,6 +248,7 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     iceCandidateSendFailed = true;
     sendIceCandidate = null;
     pendingIceCandidates.length = 0;
+    rejectConnectionWaiters(new Error("WebRTC session closed"));
 
     for (const receiver of pc.getReceivers()) {
       receiver.track?.stop();
@@ -217,6 +263,7 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     createOffer,
     startIceCandidateSignaling,
     applyAnswer,
+    waitUntilConnected,
     close,
   };
 }
