@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiortc import (
+    AudioStreamTrack,
     MediaStreamTrack,
     RTCPeerConnection,
     RTCConfiguration,
@@ -67,9 +68,7 @@ async def negotiate(
     offer = await client.createOffer()
     await client.setLocalDescription(offer)
 
-    answer_sdp, outgoing_media = await session.handle_offer(
-        client.localDescription.sdp
-    )
+    answer_sdp, outgoing_media = await session.handle_offer(client.localDescription.sdp)
     await client.setRemoteDescription(
         RTCSessionDescription(sdp=answer_sdp, type="answer")
     )
@@ -83,8 +82,7 @@ def ensure_receiving_capacity(
     desired_capacity: int,
 ) -> None:
     available_capacity = sum(
-        transceiver.kind == kind
-        and transceiver.direction in ("recvonly", "sendrecv")
+        transceiver.kind == kind and transceiver.direction in ("recvonly", "sendrecv")
         for transceiver in client.getTransceivers()
     )
 
@@ -95,9 +93,7 @@ def ensure_receiving_capacity(
 async def packets_received(receiver: RTCRtpReceiver) -> int:
     report = await receiver.getStats()
     return sum(
-        stat.packetsReceived
-        for stat in report.values()
-        if stat.type == "inbound-rtp"
+        stat.packetsReceived for stat in report.values() if stat.type == "inbound-rtp"
     )
 
 
@@ -120,7 +116,8 @@ class TestTrackSubscriptionLifecycle:
             assert subscription.publisher_id == "publisher-1"
             assert subscription.track_id == "track-1"
             assert subscription.track is track
-            assert subscription.sender.track is track
+            assert subscription.sender.track is subscription.slot.track
+            assert subscription.slot.subscription is subscription
             assert subscription.transceiver.sender is subscription.sender
             assert subscription.closed is False
         finally:
@@ -171,10 +168,50 @@ class TestTrackSubscriptionLifecycle:
 
             assert removed is True
             assert subscription.closed is True
-            assert subscription.sender.track is None
-            assert subscription.transceiver.direction == "recvonly"
+            assert subscription.sender.track is subscription.slot.track
+            assert subscription.slot.subscription is None
             assert track.readyState == "ended"
             assert session.outgoing_subscriptions == {}
+        finally:
+            await session.close()
+
+    @pytest.mark.asyncio
+    async def test_reuses_idle_slot_without_replacing_its_sender_track(self):
+        session = make_session()
+        first_track = StubVideoTrack()
+        replacement_track = StubVideoTrack()
+
+        try:
+            await session.add_remote_participant_track(
+                "publisher-1",
+                "track-1",
+                first_track,
+            )
+            first_subscription = session.outgoing_subscriptions[
+                ("publisher-1", "track-1")
+            ]
+            slot = first_subscription.slot
+            sender_track = first_subscription.sender.track
+
+            await session.remove_remote_participant_track(
+                "publisher-1",
+                "track-1",
+            )
+            await session.add_remote_participant_track(
+                "publisher-2",
+                "track-2",
+                replacement_track,
+            )
+
+            replacement_subscription = session.outgoing_subscriptions[
+                ("publisher-2", "track-2")
+            ]
+
+            assert replacement_subscription.slot is slot
+            assert replacement_subscription.sender.track is sender_track
+            assert len(session.outgoing_slots) == 1
+            assert first_track.readyState == "ended"
+            assert replacement_track.readyState == "live"
         finally:
             await session.close()
 
@@ -418,12 +455,11 @@ async def test_real_renegotiation_reuses_anonymous_receiving_capacity():
             ("participant-2", "camera-2")
         ]
 
-        assert [media.participant_id for media in remaining_media] == [
-            "participant-2"
-        ]
-        assert remaining_subscription.transceiver.mid == initial_mid_by_participant[
-            "participant-2"
-        ]
+        assert [media.participant_id for media in remaining_media] == ["participant-2"]
+        assert (
+            remaining_subscription.transceiver.mid
+            == initial_mid_by_participant["participant-2"]
+        )
         assert remaining_subscription.transceiver.currentDirection == "sendonly"
 
         second_packets_before = await packets_received(second_transceiver.receiver)
@@ -452,11 +488,70 @@ async def test_real_renegotiation_reuses_anonymous_receiving_capacity():
         assert remaining_subscription.transceiver.currentDirection == "sendonly"
         assert first_transceiver.receiver.track is first_receiver_track
 
-        replacement_packets_before = await packets_received(first_transceiver.receiver)
-        await asyncio.sleep(0.1)
-        replacement_packets_after = await packets_received(first_transceiver.receiver)
+        replacement_frame = await asyncio.wait_for(
+            first_receiver_track.recv(),
+            timeout=10,
+        )
 
-        assert replacement_packets_after > replacement_packets_before
+        assert replacement_frame.width > 0
+        assert replacement_frame.height > 0
+    finally:
+        await client.close()
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_real_renegotiation_reuses_audio_slot_with_decoded_frames():
+    configuration = RTCConfiguration(iceServers=[])
+    session = WebRTCSession(
+        publish_track=AsyncMock(),
+        unpublish_track=AsyncMock(),
+        on_terminate=AsyncMock(),
+        configuration=configuration,
+    )
+    client = RTCPeerConnection(configuration=configuration)
+    client_audio = AudioStreamTrack()
+    first_audio = AudioStreamTrack()
+    replacement_audio = AudioStreamTrack()
+
+    try:
+        client.addTrack(client_audio)
+        await session.add_remote_participant_track(
+            "participant-1",
+            "microphone-1",
+            first_audio,
+        )
+
+        initial_media = await negotiate(client, session)
+        initial_mid = initial_media[0].mid
+        transceiver = next(
+            item for item in client.getTransceivers() if item.mid == initial_mid
+        )
+        receiver_track = transceiver.receiver.track
+        initial_frame = await asyncio.wait_for(receiver_track.recv(), timeout=10)
+
+        assert initial_frame.sample_rate > 0
+
+        await session.remove_remote_participant_track(
+            "participant-1",
+            "microphone-1",
+        )
+        await negotiate(client, session)
+        await session.add_remote_participant_track(
+            "participant-2",
+            "microphone-2",
+            replacement_audio,
+        )
+
+        replacement_media = await negotiate(client, session)
+        replacement_frame = await asyncio.wait_for(
+            receiver_track.recv(),
+            timeout=10,
+        )
+
+        assert replacement_media[0].mid == initial_mid
+        assert replacement_media[0].participant_id == "participant-2"
+        assert replacement_frame.sample_rate > 0
     finally:
         await client.close()
         await session.close()

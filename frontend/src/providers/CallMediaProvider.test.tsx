@@ -223,6 +223,94 @@ describe("CallMediaProvider", () => {
     });
   });
 
+  it("does not let an old negotiation block media after restarting", async () => {
+    const firstSession = makeSession();
+    const secondSession = makeSession();
+    const oldNegotiation = deferred<ReturnType<typeof answer>>();
+    let secondCallbacks!: SessionCallbacks;
+
+    webrtcMocks.createSession
+      .mockReset()
+      .mockImplementationOnce((options) => {
+        firstSession.waitUntilConnected.mockImplementation(async () => {
+          options.onConnectionStateChange?.("connected");
+        });
+        return firstSession;
+      })
+      .mockImplementationOnce((options) => {
+        secondCallbacks = options;
+        secondSession.waitUntilConnected.mockImplementation(async () => {
+          options.onConnectionStateChange?.("connected");
+        });
+        return secondSession;
+      });
+    transport.request
+      .mockResolvedValueOnce(answer("first-session"))
+      .mockReturnValueOnce(oldNegotiation.promise)
+      .mockResolvedValueOnce(answer("second-session"))
+      .mockResolvedValueOnce(
+        answer("new-negotiation", [
+          {
+            mid: "0",
+            participant_id: "remote-participant",
+            track_id: "remote-camera",
+            kind: "video",
+          },
+        ]),
+      );
+    const { result } = renderHook(() => useCallMedia(), { wrapper: Wrapper });
+
+    await act(async () => {
+      await result.current.start();
+    });
+    act(() => {
+      transportListener({
+        type: "webrtc-offer-needed",
+        event_id: "old-negotiation",
+        media_hint: [],
+      });
+    });
+    await waitFor(() => expect(transport.request).toHaveBeenCalledTimes(2));
+
+    act(() => result.current.stop());
+    await act(async () => {
+      await result.current.start();
+    });
+    act(() => {
+      transportListener({
+        type: "webrtc-offer-needed",
+        event_id: "new-negotiation",
+        media_hint: [
+          {
+            participant_id: "remote-participant",
+            track_id: "remote-camera",
+            kind: "video",
+          },
+        ],
+      });
+    });
+
+    await waitFor(() => expect(transport.request).toHaveBeenCalledTimes(4));
+
+    const remoteTrack = new TestMediaStreamTrack("video", "receiver-track");
+    act(() => {
+      secondCallbacks.onRemoteTrack({
+        track: asMediaTrack(remoteTrack),
+        stream: null,
+        mid: "0",
+      });
+    });
+
+    expect(result.current.remoteMedia[0]?.participantId).toBe(
+      "remote-participant",
+    );
+
+    oldNegotiation.resolve(answer("old-negotiation"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+  });
+
   it("publishes newly acquired local media through renegotiation", async () => {
     const camera = new TestMediaStreamTrack("video", "camera");
     const cameraStream = asMediaStream(new TestMediaStream([camera]));

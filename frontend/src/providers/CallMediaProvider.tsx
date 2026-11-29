@@ -106,6 +106,7 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
 
     sessionRef.current = null;
     startPromiseRef.current = null;
+    negotiationRef.current = Promise.resolve();
     subscriptionsByMidRef.current.clear();
     receiverTracksByMidRef.current.clear();
 
@@ -451,6 +452,7 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
 
       sessionRef.current = null;
       startPromiseRef.current = null;
+      negotiationRef.current = Promise.resolve();
       subscriptionsByMidRef.current.clear();
       receiverTracks.clear();
       session?.close();

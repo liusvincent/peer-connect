@@ -1,6 +1,9 @@
+from __future__ import annotations
+
 from aiortc import (
     RTCPeerConnection,
     RTCSessionDescription,
+    MediaStreamError,
     MediaStreamTrack,
     RTCRtpSender,
     RTCRtpTransceiver,
@@ -11,6 +14,10 @@ from aiortc.sdp import candidate_from_sdp
 
 from typing import Callable, Awaitable
 from dataclasses import dataclass
+from fractions import Fraction
+from time import monotonic
+
+from av import AudioFrame, VideoFrame
 
 import asyncio
 import logging
@@ -34,29 +41,167 @@ class OutgoingMediaInfo(OutgoingMediaHint):
 
 
 @dataclass(slots=True)
-class TrackSubscription:
-    publisher_id: str
-    track_id: str
-    track: MediaStreamTrack
+class OutgoingTrackSlot:
+    track: ReusableMediaTrack
     sender: RTCRtpSender
     transceiver: RTCRtpTransceiver
+    subscription: TrackSubscription | None = None
     closed: bool = False
+
+    @property
+    def kind(self) -> str:
+        return self.track.kind
+
+    def attach(self, subscription: TrackSubscription) -> None:
+        if self.closed:
+            raise RuntimeError("WebRTC track slot is closed")
+        if self.subscription is not None:
+            raise RuntimeError("WebRTC track slot is already occupied")
+
+        self.subscription = subscription
+        self.track.replace_source(subscription.track)
+
+        if self.kind == "video":
+            # A reused RTP stream needs an immediate keyframe for the browser's
+            # existing decoder to display its new source.
+            self.sender._send_keyframe()
+
+    def detach(self, subscription: TrackSubscription) -> None:
+        if self.subscription is not subscription:
+            return
+
+        self.subscription = None
+        self.track.replace_source(None)
 
     def close(self) -> None:
         if self.closed:
             return
 
         self.closed = True
+        self.subscription = None
+        self.track.stop()
 
-        try:
-            self.sender.replaceTrack(None)
 
-            if self.transceiver.direction == "sendrecv":
-                self.transceiver.direction = "recvonly"
-            elif self.transceiver.direction == "sendonly":
-                self.transceiver.direction = "inactive"
-        finally:
-            self.track.stop()
+class ReusableMediaTrack(MediaStreamTrack):
+    """Keep one RTP sender alive while switching the source behind its slot."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__()
+        self.kind = kind
+        self._source: MediaStreamTrack | None = None
+        self._source_changed = asyncio.Event()
+        self._clock_started_at: float | None = None
+        self._last_pts = -1
+
+    def replace_source(self, source: MediaStreamTrack | None) -> None:
+        if source is not None and source.kind != self.kind:
+            raise ValueError("Track source kind does not match its slot")
+
+        previous = self._source
+        self._source = source
+        self._source_changed.set()
+
+        if previous is not None and previous is not source:
+            previous.stop()
+
+    async def recv(self):
+        while self.readyState == "live":
+            source = self._source
+
+            if source is None:
+                self._source_changed.clear()
+                if self._source is None:
+                    await self._source_changed.wait()
+                continue
+
+            try:
+                frame = await source.recv()
+            except MediaStreamError:
+                if self._source is source:
+                    self._source = None
+                continue
+
+            if self._source is not source:
+                continue
+
+            return self._copy_with_continuous_timestamp(frame)
+
+        raise MediaStreamError
+
+    def stop(self) -> None:
+        if self.readyState == "ended":
+            return
+
+        source = self._source
+        self._source = None
+        self._source_changed.set()
+
+        if source is not None:
+            source.stop()
+
+        super().stop()
+
+    def _copy_with_continuous_timestamp(self, frame):
+        if isinstance(frame, VideoFrame):
+            copied = VideoFrame.from_ndarray(
+                frame.to_ndarray(),
+                format=frame.format.name,
+            )
+
+            copied.pts = self._next_pts(clock_rate=90_000, minimum_step=1)
+            copied.time_base = Fraction(1, 90_000)
+            return copied
+
+        if isinstance(frame, AudioFrame):
+            copied = AudioFrame.from_ndarray(
+                frame.to_ndarray(),
+                format=frame.format.name,
+                layout=frame.layout.name,
+            )
+            copied.sample_rate = frame.sample_rate
+
+            copied.pts = self._next_pts(
+                clock_rate=frame.sample_rate,
+                minimum_step=frame.samples,
+            )
+            copied.time_base = Fraction(1, frame.sample_rate)
+            return copied
+
+        raise MediaStreamError
+
+    def _next_pts(self, *, clock_rate: int, minimum_step: int) -> int:
+        now = monotonic()
+
+        if self._clock_started_at is None:
+            self._clock_started_at = now
+
+        wall_clock_pts = int((now - self._clock_started_at) * clock_rate)
+        self._last_pts = max(wall_clock_pts, self._last_pts + minimum_step)
+        return self._last_pts
+
+
+@dataclass(slots=True)
+class TrackSubscription:
+    publisher_id: str
+    track_id: str
+    track: MediaStreamTrack
+    slot: OutgoingTrackSlot
+    closed: bool = False
+
+    @property
+    def sender(self) -> RTCRtpSender:
+        return self.slot.sender
+
+    @property
+    def transceiver(self) -> RTCRtpTransceiver:
+        return self.slot.transceiver
+
+    def close(self) -> None:
+        if self.closed:
+            return
+
+        self.closed = True
+        self.slot.detach(self)
 
 
 class WebRTCSession:
@@ -82,6 +227,7 @@ class WebRTCSession:
         self.incoming_tracks: dict[str, MediaStreamTrack] = {}
         # handles remote tracks
         self.outgoing_subscriptions: dict[tuple[str, str], TrackSubscription] = {}
+        self.outgoing_slots: list[OutgoingTrackSlot] = []
 
         self.closed = False
         self.negotiation_lock = asyncio.Lock()
@@ -183,33 +329,55 @@ class WebRTCSession:
                 track.stop()
                 return False
 
-            try:
-                sender = self.pc.addTrack(track)
-            except BaseException:
-                track.stop()
-                raise
-
-            transceiver = next(
+            slot = next(
                 (
-                    transceiver
-                    for transceiver in self.pc.getTransceivers()
-                    if transceiver.sender is sender
+                    slot
+                    for slot in self.outgoing_slots
+                    if slot.kind == track.kind and slot.subscription is None
                 ),
                 None,
             )
 
-            if transceiver is None:
-                sender.replaceTrack(None)
-                track.stop()
-                raise RuntimeError("WebRTC sender has no transceiver")
+            if slot is None:
+                slot_track = ReusableMediaTrack(track.kind)
 
-            self.outgoing_subscriptions[key] = TrackSubscription(
+                try:
+                    sender = self.pc.addTrack(slot_track)
+                except BaseException:
+                    slot_track.stop()
+                    track.stop()
+                    raise
+
+                transceiver = next(
+                    (
+                        transceiver
+                        for transceiver in self.pc.getTransceivers()
+                        if transceiver.sender is sender
+                    ),
+                    None,
+                )
+
+                if transceiver is None:
+                    sender.replaceTrack(None)
+                    slot_track.stop()
+                    track.stop()
+                    raise RuntimeError("WebRTC sender has no transceiver")
+
+                slot = OutgoingTrackSlot(
+                    track=slot_track,
+                    sender=sender,
+                    transceiver=transceiver,
+                )
+                self.outgoing_slots.append(slot)
+
+            subscription = TrackSubscription(
                 publisher_id=publisher_id,
                 track_id=track_id,
                 track=track,
-                sender=sender,
-                transceiver=transceiver,
+                slot=slot,
             )
+            slot.attach(subscription)
+            self.outgoing_subscriptions[key] = subscription
             return True
 
     async def remove_remote_participant_track(
@@ -244,6 +412,12 @@ class WebRTCSession:
 
             for subscription in subscriptions:
                 subscription.close()
+
+            slots = list(self.outgoing_slots)
+            self.outgoing_slots.clear()
+
+            for slot in slots:
+                slot.close()
 
             await self.pc.close()
 
