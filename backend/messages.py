@@ -3,8 +3,6 @@
 from typing import Annotated, Literal
 from pydantic import BaseModel, Field, TypeAdapter, ConfigDict
 
-from errors import ErrorCode
-
 # Shared Model
 
 
@@ -115,8 +113,7 @@ class ServerResponseBase(BaseModel):
 
 class RequestErrorResponse(ServerResponseBase):
     type: Literal["request-error"] = "request-error"
-    code: ErrorCode
-    detail: str | None = None
+    message: str
 
 
 class WebRTCAnswerResponse(ServerResponseBase):
@@ -168,8 +165,7 @@ class RoomUpdated(ServerEventBase):
 
 class EventErrorResponse(ServerEventBase):
     type: Literal["event-error"] = "event-error"
-    code: ErrorCode
-    detail: str | None = None
+    message: str
 
 
 ServerEvent = Annotated[
@@ -181,8 +177,7 @@ ServerEvent = Annotated[
 
 class MessageErrorResponse(BaseModel):
     type: Literal["message-error"] = "message-error"
-    code: ErrorCode
-    detail: str | None = None
+    message: str
 
 
 ServerMessage = Annotated[

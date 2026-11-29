@@ -175,7 +175,9 @@ class WebTransportSession:
         try:
             message = parse_client_message(json.loads(raw_message))
         except (UnicodeDecodeError, json.JSONDecodeError, ValidationError):
-            self.send_message(MessageErrorResponse(code=ErrorCode.INVALID_MESSAGE))
+            self.send_message(
+                MessageErrorResponse(message=ErrorCode.INVALID_MESSAGE.value)
+            )
             return
 
         logger.debug(
@@ -212,8 +214,7 @@ class WebTransportSession:
         except ApplicationError as error:
             return EventErrorResponse(
                 event_id=event.event_id,
-                code=error.code,
-                detail=error.detail,
+                message=str(error),
             )
 
         except Exception:
@@ -227,7 +228,7 @@ class WebTransportSession:
             )
             return EventErrorResponse(
                 event_id=event.event_id,
-                code=ErrorCode.INTERNAL_SERVER_ERROR,
+                message=ErrorCode.INTERNAL_SERVER_ERROR.value,
             )
 
     async def dispatch_request(self, request: ClientRequest) -> ServerResponse:
@@ -249,15 +250,13 @@ class WebTransportSession:
                 case _:
                     return RequestErrorResponse(
                         request_id=request.request_id,
-                        code=ErrorCode.REQUEST_NOT_IMPLEMENTED,
-                        detail=f"request type {request.type} is not implemented",
+                        message=ErrorCode.REQUEST_NOT_IMPLEMENTED.value,
                     )
 
         except ApplicationError as error:
             return RequestErrorResponse(
                 request_id=request.request_id,
-                code=error.code,
-                detail=error.detail,
+                message=str(error),
             )
 
         except Exception:
@@ -271,7 +270,7 @@ class WebTransportSession:
             )
             return RequestErrorResponse(
                 request_id=request.request_id,
-                code=ErrorCode.INTERNAL_SERVER_ERROR,
+                message=ErrorCode.INTERNAL_SERVER_ERROR.value,
             )
 
     def send_message(self, message: ServerMessage) -> None:

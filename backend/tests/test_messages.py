@@ -1,7 +1,6 @@
 import pytest
 from pydantic import ValidationError
 
-from errors import ErrorCode
 from messages import (
     CreateUserRequest,
     JoinRoomRequest,
@@ -137,8 +136,7 @@ def test_joined_room_serialization_has_no_lobby_or_roles():
 def server_message():
     return {
         "type": "message-error",
-        "code": "invalid-message",
-        "detail": None,
+        "message": "invalid-message",
     }
 
 
@@ -153,19 +151,17 @@ def test_serialize_server_message_rejects_invalid():
         serialize_server_message({"type": "message-error"})
 
 
-def test_serialize_structured_request_error():
+def test_serialize_request_error():
     result = serialize_server_message(
         {
             "type": "request-error",
             "request_id": "request-1",
-            "code": ErrorCode.ROOM_NOT_FOUND,
-            "detail": "The requested room no longer exists",
+            "message": "The requested room no longer exists",
         }
     )
 
     assert result == {
         "type": "request-error",
         "request_id": "request-1",
-        "code": "room-not-found",
-        "detail": "The requested room no longer exists",
+        "message": "The requested room no longer exists",
     }
