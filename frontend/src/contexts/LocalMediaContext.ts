@@ -10,6 +10,8 @@ type LocalMediaContextValue = {
   micEnabled: boolean;
 
   start: () => Promise<MediaStream>;
+  startCamera: () => Promise<MediaStream>;
+  startMicrophone: () => Promise<MediaStream>;
   stop: () => void;
   setCameraEnabled: (enabled: boolean) => void;
   setMicEnabled: (enabled: boolean) => void;

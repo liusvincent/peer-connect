@@ -1,10 +1,14 @@
-import type { MediaHint } from "../types/models";
 import type { WebRTCIceCandidatePayload } from "../protocols";
 
 export type RemoteTrackInfo = {
   track: MediaStreamTrack;
   stream: MediaStream | null;
   mid: string | null;
+};
+
+export type ReceivingCapacity = {
+  audio: number;
+  video: number;
 };
 
 type WebRTCSessionOptions = {
@@ -19,8 +23,8 @@ type SendIceCandidate = (
 ) => Promise<void>;
 
 export interface WebRTCSession {
-  addLocalStream: (localStream: MediaStream) => void;
-  handleReceivingTransceivers: (media: MediaHint[]) => void;
+  addLocalStream: (localStream: MediaStream) => boolean;
+  ensureReceivingCapacity: (capacity: ReceivingCapacity) => void;
   createOffer: () => Promise<string>;
   startIceCandidateSignaling: (sendCandidate: SendIceCandidate) => void;
   applyAnswer: (sdp: string) => Promise<void>;
@@ -79,7 +83,7 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     console.error("ICE candidate error:", event);
   });
 
-  let localStreamAdded = false;
+  const localTrackIds = new Set<string>();
 
   function queueIceCandidate(
     candidate: WebRTCIceCandidatePayload | null,
@@ -120,29 +124,31 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     }
   }
 
-  function addLocalStream(localStream: MediaStream): void {
+  function addLocalStream(localStream: MediaStream): boolean {
     if (closed) {
       throw new Error("WebRTC session has already closed");
     }
 
-    if (localStreamAdded) {
-      return;
-    }
-    
+    let addedTrack = false;
+
     for (const track of localStream.getTracks()) {
+      if (localTrackIds.has(track.id)) continue;
+
       pc.addTrack(track, localStream);
+      localTrackIds.add(track.id);
+      addedTrack = true;
     }
 
-    localStreamAdded = true;
+    return addedTrack;
   }
 
-  function handleReceivingTransceivers(media: MediaHint[]): void {
+  function ensureReceivingCapacity(capacity: ReceivingCapacity): void {
     if (closed) {
       throw new Error("WebRTC session has already closed");
     }
 
     for (const kind of ["audio", "video"] as const) {
-      const desiredCapacity = media.filter((item) => item.kind === kind).length;
+      const desiredCapacity = capacity[kind];
       const availableCapacity = pc
         .getTransceivers()
         .filter(
@@ -207,7 +213,7 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
 
   return {
     addLocalStream,
-    handleReceivingTransceivers,
+    ensureReceivingCapacity,
     createOffer,
     startIceCandidateSignaling,
     applyAnswer,

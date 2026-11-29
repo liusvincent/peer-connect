@@ -18,6 +18,10 @@ export default function Room() {
   const roomId = room?.id;
   const userId = transport.user?.id;
   const { start: startCallMedia, stop: stopCallMedia } = callMedia;
+  const hasCameraTrack =
+    localMedia.stream?.getVideoTracks().some(isLiveTrack) ?? false;
+  const hasMicrophoneTrack =
+    localMedia.stream?.getAudioTracks().some(isLiveTrack) ?? false;
 
   useEffect(() => {
     if (!roomId || !userId) {
@@ -37,12 +41,30 @@ export default function Room() {
     return <Navigate to="/" replace />;
   }
 
-  function handleCamera(): void {
-    localMedia.setCameraEnabled(!localMedia.cameraEnabled)
+  async function handleCamera(): Promise<void> {
+    if (hasCameraTrack) {
+      localMedia.setCameraEnabled(!localMedia.cameraEnabled);
+      return;
+    }
+
+    try {
+      await callMedia.publishLocalMedia("video");
+    } catch (err) {
+      console.error("Could not publish camera media", err);
+    }
   }
 
-  function handleMic(): void {
-    localMedia.setMicEnabled(!localMedia.micEnabled)
+  async function handleMic(): Promise<void> {
+    if (hasMicrophoneTrack) {
+      localMedia.setMicEnabled(!localMedia.micEnabled);
+      return;
+    }
+
+    try {
+      await callMedia.publishLocalMedia("audio");
+    } catch (err) {
+      console.error("Could not publish microphone media", err);
+    }
   }
 
   async function handleLeaveRoom(): Promise<void> {
@@ -79,12 +101,31 @@ export default function Room() {
         <CallControl
           cameraEnabled={localMedia.cameraEnabled}
           micEnabled={localMedia.micEnabled}
-          onCamera={handleCamera}
-          onMic={handleMic}
+          onCamera={() => void handleCamera()}
+          onMic={() => void handleMic()}
           onEnd={handleLeaveRoom}
+          cameraDisabled={
+            localMedia.status === "requesting" ||
+            (!hasCameraTrack && callMedia.status !== "connected")
+          }
+          micDisabled={
+            localMedia.status === "requesting" ||
+            (!hasMicrophoneTrack && callMedia.status !== "connected")
+          }
           endDisabled={roomStatus === "leaving"}
         />
       </div>
+
+      {(localMedia.error || callMedia.error) && (
+        <div className="fixed bottom-12 left-4 max-w-sm bg-gray-900 px-4 py-3 text-sm text-white shadow-lg">
+          {callMedia.error ??
+            `${localMedia.error} That device is not being shared.`}
+        </div>
+      )}
     </main>
   );
+}
+
+function isLiveTrack(track: MediaStreamTrack): boolean {
+  return track.readyState === "live";
 }

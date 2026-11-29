@@ -19,85 +19,111 @@ export function LocalMediaProvider({ children }: { children: ReactNode }) {
   const [micEnabled, setMicEnabledState] = useState<boolean>(false);
 
   const streamRef = useRef<MediaStream | null>(null);
-  const startPromiseRef = useRef<Promise<MediaStream> | null>(null);
+  const requestChainRef = useRef<Promise<void>>(Promise.resolve());
   // Invalidates getUserMedia calls that resolve after stop or unmount.
   const generationRef = useRef(0);
 
   useEffect(() => {
     return () => {
       generationRef.current += 1;
-      startPromiseRef.current = null;
       stopTracks(streamRef.current);
       streamRef.current = null;
     };
   }, []);
 
-  const acquireMedia = useCallback(async (
-    generation: number,
-  ): Promise<MediaStream> => {
-    try {
-      const acquiredStream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: true,
-      });
+  const requestMedia = useCallback(function requestMedia(
+    requested: { audio: boolean; video: boolean },
+  ): Promise<MediaStream> {
+    const generation = generationRef.current;
 
+    const request = requestChainRef.current.then(async () => {
       if (generationRef.current !== generation) {
-        stopTracks(acquiredStream);
-        throw new DOMException("Media request was cancelled", "AbortError");
+        throw cancelledMediaRequest();
       }
 
-      streamRef.current = acquiredStream;
-      setStream(acquiredStream);
+      const currentStream = streamRef.current;
+      const needsAudio =
+        requested.audio && !hasLiveTrack(currentStream, "audio");
+      const needsVideo =
+        requested.video && !hasLiveTrack(currentStream, "video");
 
-      setCameraEnabledState(
-        acquiredStream.getVideoTracks().some((track) => track.enabled),
-      );
-
-      setMicEnabledState(
-        acquiredStream.getAudioTracks().some((track) => track.enabled),
-      );
-
-      setStatus("ready");
-
-      return acquiredStream;
-    } catch (err) {
-      if (generationRef.current === generation) {
-        setStatus("error");
-        setError(getErrorMessage(err));
+      if (!needsAudio && !needsVideo && currentStream) {
+        return currentStream;
       }
 
-      throw err;
-    }
+      setStatus("requesting");
+      setError(null);
+
+      try {
+        const acquiredStream = await navigator.mediaDevices.getUserMedia({
+          audio: needsAudio,
+          video: needsVideo,
+        });
+
+        if (generationRef.current !== generation) {
+          stopTracks(acquiredStream);
+          throw cancelledMediaRequest();
+        }
+
+        const existingTracks = streamRef.current?.getTracks().filter(
+          (track) => track.readyState === "live",
+        ) ?? [];
+        const nextStream = new MediaStream([
+          ...existingTracks,
+          ...acquiredStream.getTracks(),
+        ]);
+
+        streamRef.current = nextStream;
+        setStream(nextStream);
+        setCameraEnabledState(
+          nextStream.getVideoTracks().some((track) => track.enabled),
+        );
+        setMicEnabledState(
+          nextStream.getAudioTracks().some((track) => track.enabled),
+        );
+        setStatus("ready");
+
+        return nextStream;
+      } catch (err) {
+        if (generationRef.current === generation) {
+          const hasUsableMedia =
+            streamRef.current?.getTracks().some(
+              (track) => track.readyState === "live",
+            ) ?? false;
+
+          setStatus(hasUsableMedia ? "ready" : "error");
+          setError(getErrorMessage(err));
+        }
+
+        throw err;
+      }
+    });
+
+    requestChainRef.current = request.then(
+      () => undefined,
+      () => undefined,
+    );
+
+    return request;
   }, []);
 
-  const start = useCallback(async (): Promise<MediaStream> => {
-    if (streamRef.current) {
-      return streamRef.current;
-    }
+  const start = useCallback(
+    (): Promise<MediaStream> => requestMedia({ audio: true, video: true }),
+    [requestMedia],
+  );
 
-    if (startPromiseRef.current) {
-      return startPromiseRef.current;
-    }
+  const startCamera = useCallback(
+    (): Promise<MediaStream> => requestMedia({ audio: false, video: true }),
+    [requestMedia],
+  );
 
-    setStatus("requesting");
-    setError(null);
-
-    const generation = generationRef.current;
-    const startPromise = acquireMedia(generation);
-    startPromiseRef.current = startPromise;
-
-    try {
-      return await startPromise;
-    } finally {
-      if (startPromiseRef.current === startPromise) {
-        startPromiseRef.current = null;
-      }
-    }
-  }, [acquireMedia]);
+  const startMicrophone = useCallback(
+    (): Promise<MediaStream> => requestMedia({ audio: true, video: false }),
+    [requestMedia],
+  );
 
   const stop = useCallback((): void => {
     generationRef.current += 1;
-    startPromiseRef.current = null;
 
     stopTracks(streamRef.current);
     streamRef.current = null;
@@ -142,6 +168,8 @@ export function LocalMediaProvider({ children }: { children: ReactNode }) {
         cameraEnabled,
         micEnabled,
         start,
+        startCamera,
+        startMicrophone,
         stop,
         setCameraEnabled,
         setMicEnabled,
@@ -157,6 +185,20 @@ function stopTracks(stream: MediaStream | null): void {
   for (const track of stream?.getTracks() ?? []) {
     track.stop();
   }
+}
+
+function hasLiveTrack(
+  stream: MediaStream | null,
+  kind: "audio" | "video",
+): boolean {
+  return stream
+    ?.getTracks()
+    .some((track) => track.kind === kind && track.readyState === "live") ??
+    false;
+}
+
+function cancelledMediaRequest(): DOMException {
+  return new DOMException("Media request was cancelled", "AbortError");
 }
 
 function getErrorMessage(err: unknown): string {

@@ -6,15 +6,11 @@ import {
   type ReactNode,
 } from "react";
 
-import type {
-  ClientRequest,
-  ServerEvent,
-  WebRTCOfferNeeded,
-} from "../protocols";
+import type { ClientRequest, ServerEvent } from "../protocols";
 
 import { useWebTransport } from "../hooks/useWebTransport";
 import { useLocalMedia } from "../hooks/useLocalMedia";
-import type { MediaInfo } from "../types/models";
+import type { MediaHint, MediaInfo } from "../types/models";
 
 import {
   type CallMediaStatus,
@@ -26,6 +22,7 @@ import {
 import {
   type WebRTCSession,
   type RemoteTrackInfo,
+  type ReceivingCapacity,
   createWebRTCSession,
 } from "../services/webrtc";
 
@@ -42,10 +39,20 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
     sendEvent: sendTransportEvent,
     listen: listenToTransport,
   } = useWebTransport();
-  const { start: startLocalMedia } = useLocalMedia();
+  const {
+    stream: localStream,
+    status: localMediaStatus,
+    start: startLocalMedia,
+    startCamera,
+    startMicrophone,
+  } = useLocalMedia();
 
   const sessionRef = useRef<WebRTCSession | null>(null);
   const startPromiseRef = useRef<Promise<WebRTCSession> | null>(null);
+  const localMediaRef = useRef({
+    stream: localStream,
+    status: localMediaStatus,
+  });
 
   const subscriptionsByMidRef = useRef<Map<string, RemoteSubscription>>(
     new Map(),
@@ -55,6 +62,13 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
   );
 
   const negotiationRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    localMediaRef.current = {
+      stream: localStream,
+      status: localMediaStatus,
+    };
+  }, [localMediaStatus, localStream]);
 
   const removeRemoteTrack = useCallback(function removeRemoteTrack(
     participantId: string,
@@ -182,10 +196,23 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
     }
 
     try {
-      const localStream = await startLocalMedia();
+      let initialLocalStream = localMediaRef.current.stream;
+
+      if (!initialLocalStream && localMediaRef.current.status !== "error") {
+        try {
+          initialLocalStream = await startLocalMedia();
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+        }
+      }
+
       requireCurrentSession();
 
-      session.addLocalStream(localStream);
+      if (initialLocalStream) {
+        session.addLocalStream(initialLocalStream);
+      }
+
+      session.ensureReceivingCapacity({ audio: 1, video: 1 });
 
       const offerSdp = await session.createOffer();
       requireCurrentSession();
@@ -220,7 +247,7 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
 
       return session;
     } catch (err) {
-      closeSession(session);
+      closeSession(session, "Could not connect to the call.");
       throw err;
     }
   }, [
@@ -266,19 +293,22 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
 
   const renegotiate = useCallback(async (
     session: WebRTCSession,
-    event: WebRTCOfferNeeded,
+    requestId: string,
+    mediaHint?: MediaHint[],
   ): Promise<void> => {
     if (sessionRef.current !== session) return;
 
     try {
-      session.handleReceivingTransceivers(event.media_hint);
+      if (mediaHint) {
+        session.ensureReceivingCapacity(receivingCapacity(mediaHint));
+      }
 
       const offerSdp = await session.createOffer();
 
       if (sessionRef.current !== session) return;
 
       const message = {
-        request_id: event.event_id,
+        request_id: requestId,
         type: "webrtc-offer",
         sdp: offerSdp,
       } satisfies ClientRequest;
@@ -316,10 +346,23 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
         }
       }
     } catch (err) {
-      closeSession(session);
+      closeSession(session, "The call connection failed.");
       throw err;
     }
   }, [closeSession, removeRemoteTrack, requestTransport]);
+
+  const enqueueNegotiation = useCallback(function enqueueNegotiation(
+    operation: () => Promise<void>,
+  ): Promise<void> {
+    const negotiation = negotiationRef.current.then(operation);
+
+    negotiationRef.current = negotiation.then(
+      () => undefined,
+      () => undefined,
+    );
+
+    return negotiation;
+  }, []);
 
   const handleWebRTCOfferNeeded = useCallback((event: ServerEvent): void => {
     if (event.type !== "webrtc-offer-needed") return;
@@ -327,12 +370,37 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
     const session = sessionRef.current;
     if (!session) return;
 
-    negotiationRef.current = negotiationRef.current
-      .then(() => renegotiate(session, event))
-      .catch((err) => {
-        console.error("WebRTC renegotiation failed", err);
-      });
-  }, [renegotiate]);
+    void enqueueNegotiation(() =>
+      renegotiate(session, event.event_id, event.media_hint),
+    ).catch((err) => {
+      console.error("WebRTC renegotiation failed", err);
+    });
+  }, [enqueueNegotiation, renegotiate]);
+
+  const publishLocalMedia = useCallback(async (
+    kind: "audio" | "video",
+  ): Promise<void> => {
+    const localStream = kind === "audio"
+      ? await startMicrophone()
+      : await startCamera();
+    const session = sessionRef.current;
+
+    if (!session) {
+      throw new Error("WebRTC session is not active");
+    }
+
+    await enqueueNegotiation(async () => {
+      if (sessionRef.current !== session) {
+        throw new Error("WebRTC session is no longer active");
+      }
+
+      if (!session.addLocalStream(localStream)) {
+        return;
+      }
+
+      await renegotiate(session, crypto.randomUUID());
+    });
+  }, [enqueueNegotiation, renegotiate, startCamera, startMicrophone]);
 
   const clearError = useCallback((): void => {
     setError(null);
@@ -365,6 +433,7 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
         error,
         remoteMedia,
         start,
+        publishLocalMedia,
         stop,
         clearError,
       }}
@@ -372,6 +441,17 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
       {children}
     </CallMediaContext.Provider>
   );
+}
+
+function receivingCapacity(media: MediaHint[]): ReceivingCapacity {
+  return {
+    audio: media.filter((item) => item.kind === "audio").length,
+    video: media.filter((item) => item.kind === "video").length,
+  };
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
 }
 
 function addTrackToParticipant(

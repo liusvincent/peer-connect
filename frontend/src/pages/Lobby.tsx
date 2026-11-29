@@ -46,7 +46,9 @@ export default function Lobby() {
   }
 
   const displayedError = lobbyError ?? localMedia.error;
-  const canJoin = localMedia.status === "ready" && roomStatus === "idle";
+  const mediaRequestFinished =
+    localMedia.status === "ready" || localMedia.status === "error";
+  const canJoin = mediaRequestFinished && roomStatus === "idle";
 
   function closeErrorDialog(): void {
     setLobbyError(null);
@@ -69,7 +71,11 @@ export default function Lobby() {
           onClick={handleJoinRoom}
           disabled={!canJoin}
         >
-          {roomStatus === "joining" ? "Joining..." : "Join"}
+          {roomStatus === "joining"
+            ? "Joining..."
+            : localMedia.status === "error"
+              ? "Join without media"
+              : "Join"}
         </button>
       </div>
 
@@ -79,10 +85,15 @@ export default function Lobby() {
             <p>{displayedError}</p>
 
             <button
-              onClick={() => closeErrorDialog()}
+              onClick={() => {
+                closeErrorDialog();
+                if (!lobbyError) {
+                  void startLocalMedia().catch(() => {});
+                }
+              }}
               className="ml-auto font-medium text-blue-300 hover:text-blue-200"
             >
-              Dismiss
+              {lobbyError ? "Dismiss" : "Retry"}
             </button>
             
           </div>

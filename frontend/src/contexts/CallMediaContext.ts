@@ -26,6 +26,7 @@ type CallMediaContextValue = {
   remoteMedia: readonly RemoteParticipantMedia[];
 
   start: () => Promise<WebRTCSession>;
+  publishLocalMedia: (kind: "audio" | "video") => Promise<void>;
   stop: () => void;
   clearError: () => void;
 };

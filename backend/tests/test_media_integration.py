@@ -268,3 +268,111 @@ async def test_two_participants_relay_and_remove_video_track():
         await first_client.close()
         await second_client.close()
         await room_manager.close()
+
+
+@pytest.mark.asyncio
+async def test_receive_only_participant_can_receive_then_publish_video():
+    configuration = RTCConfiguration(iceServers=[])
+    room_manager = RoomManager()
+    publisher_messages = []
+    subscriber_messages = []
+    publisher = MeetingHandler(
+        room_manager=room_manager,
+        send_message=publisher_messages.append,
+        on_terminated=AsyncMock(),
+    )
+    subscriber = MeetingHandler(
+        room_manager=room_manager,
+        send_message=subscriber_messages.append,
+        on_terminated=AsyncMock(),
+    )
+    publisher_client = RTCPeerConnection(configuration=configuration)
+    subscriber_client = RTCPeerConnection(configuration=configuration)
+    publisher_video = VideoStreamTrack()
+    subscriber_tracks = asyncio.Queue()
+
+    @subscriber_client.on("track")
+    def on_subscriber_track(track):
+        subscriber_tracks.put_nowait(track)
+
+    try:
+        publisher_user = await publisher.handle_create_user(
+            CreateUserRequest(
+                type="create-user",
+                request_id="create-publisher",
+                user_name="publisher",
+            )
+        )
+        subscriber_user = await subscriber.handle_create_user(
+            CreateUserRequest(
+                type="create-user",
+                request_id="create-subscriber",
+                user_name="subscriber",
+            )
+        )
+        created_room = await publisher.handle_create_room(
+            CreateRoomRequest(
+                type="create-room",
+                request_id="create-receive-only-room",
+            )
+        )
+        room_id = created_room.room.id
+        await subscriber.handle_join_room(
+            JoinRoomRequest(
+                type="join-room",
+                request_id="join-receive-only-room",
+                room_id=room_id,
+            )
+        )
+
+        attach_local_webrtc(publisher, configuration)
+        attach_local_webrtc(subscriber, configuration)
+        publisher_client.addTrack(publisher_video)
+        subscriber_client.addTransceiver("video", direction="recvonly")
+
+        await negotiate(publisher_client, publisher, "publisher-initial-offer")
+        await negotiate(subscriber_client, subscriber, "subscriber-initial-offer")
+        await publisher.handle_webrtc_ready()
+        await subscriber.handle_webrtc_ready()
+
+        subscription_event = latest_offer_needed(subscriber_messages)
+        ensure_receiving_capacity(subscriber_client, subscription_event)
+        answer = await negotiate(
+            subscriber_client,
+            subscriber,
+            "subscriber-video-offer",
+        )
+
+        relayed_track = await asyncio.wait_for(
+            subscriber_tracks.get(),
+            timeout=5,
+        )
+        relayed_frame = await asyncio.wait_for(relayed_track.recv(), timeout=10)
+
+        assert relayed_track.kind == "video"
+        assert relayed_frame.width > 0
+        assert relayed_frame.height > 0
+        assert {media.participant_id for media in answer.media_info} == {
+            publisher_user.id
+        }
+        assert subscriber.webrtc is not None
+        assert subscriber.webrtc.incoming_tracks == {}
+        assert len(room_manager.rooms[room_id].publications) == 1
+
+        subscriber_client.addTrack(VideoStreamTrack())
+        await negotiate(
+            subscriber_client,
+            subscriber,
+            "subscriber-publish-video",
+        )
+
+        assert {
+            key.publisher_id
+            for key in room_manager.rooms[room_id].publications
+        } == {publisher_user.id, subscriber_user.id}
+    finally:
+        await publisher.close()
+        await subscriber.close()
+        await publisher_client.close()
+        await subscriber_client.close()
+        await room_manager.close()
