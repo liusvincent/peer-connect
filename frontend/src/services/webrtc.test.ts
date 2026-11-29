@@ -11,6 +11,17 @@ import { createWebRTCSession } from "./webrtc";
 
 type EventHandler = (event: never) => void;
 
+class FakeSender {
+  track: MediaStreamTrack | null;
+  readonly replaceTrack = vi.fn(async (track: MediaStreamTrack | null) => {
+    this.track = track;
+  });
+
+  constructor(track: MediaStreamTrack) {
+    this.track = track;
+  }
+}
+
 class FakePeerConnection {
   static instances: FakePeerConnection[] = [];
 
@@ -20,6 +31,7 @@ class FakePeerConnection {
     receiver: { track: TestMediaStreamTrack };
   }> = [];
   readonly receivers: Array<{ track: TestMediaStreamTrack }> = [];
+  readonly senders: FakeSender[] = [];
 
   connectionState: RTCPeerConnectionState = "new";
   iceGatheringState: RTCIceGatheringState = "new";
@@ -31,6 +43,9 @@ class FakePeerConnection {
       direction: "sendrecv",
       receiver: { track: new TestMediaStreamTrack(track.kind as "audio" | "video") },
     });
+    const sender = new FakeSender(track);
+    this.senders.push(sender);
+    return sender;
   });
   readonly addTransceiver = vi.fn((kind: "audio" | "video", init: RTCRtpTransceiverInit) => {
     this.transceivers.push({
@@ -80,7 +95,7 @@ describe("createWebRTCSession", () => {
     vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
   });
 
-  it("adds each local track once and only creates missing receiving capacity", () => {
+  it("adds each local track once and only creates missing receiving capacity", async () => {
     const session = createWebRTCSession({
       iceServers: [],
       onRemoteTrack: vi.fn(),
@@ -89,8 +104,8 @@ describe("createWebRTCSession", () => {
     const video = new TestMediaStreamTrack("video", "camera");
     const stream = asMediaStream(new TestMediaStream([video]));
 
-    expect(session.addLocalStream(stream)).toBe(true);
-    expect(session.addLocalStream(stream)).toBe(false);
+    await expect(session.setLocalStream(stream)).resolves.toBe(true);
+    await expect(session.setLocalStream(stream)).resolves.toBe(false);
 
     session.ensureReceivingCapacity({ audio: 1, video: 2 });
     session.ensureReceivingCapacity({ audio: 1, video: 2 });
@@ -103,6 +118,32 @@ describe("createWebRTCSession", () => {
     expect(peer.addTransceiver).toHaveBeenCalledWith("video", {
       direction: "recvonly",
     });
+  });
+
+  it("replaces an ended local track without adding another sender", async () => {
+    const session = createWebRTCSession({
+      iceServers: [],
+      onRemoteTrack: vi.fn(),
+    });
+    const peer = FakePeerConnection.instances[0];
+    const oldCamera = new TestMediaStreamTrack("video", "old-camera");
+    const newCamera = new TestMediaStreamTrack("video", "new-camera");
+
+    await expect(
+      session.setLocalStream(
+        asMediaStream(new TestMediaStream([oldCamera])),
+      ),
+    ).resolves.toBe(true);
+    oldCamera.end();
+    await expect(
+      session.setLocalStream(
+        asMediaStream(new TestMediaStream([newCamera])),
+      ),
+    ).resolves.toBe(false);
+
+    expect(peer.addTrack).toHaveBeenCalledOnce();
+    expect(peer.senders[0].replaceTrack).toHaveBeenCalledWith(newCamera);
+    expect(peer.senders[0].track).toBe(newCamera);
   });
 
   it("queues ICE candidates until signaling starts and sends them in order", async () => {

@@ -15,6 +15,12 @@ export class TestMediaStreamTrack extends EventTarget {
   stop(): void {
     if (this.readyState === "ended") return;
     this.readyState = "ended";
+  }
+
+  end(): void {
+    if (this.readyState === "live") {
+      this.readyState = "ended";
+    }
     this.dispatchEvent(new Event("ended"));
   }
 }

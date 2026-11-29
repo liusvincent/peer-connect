@@ -98,4 +98,54 @@ describe("LocalMediaProvider", () => {
     expect(result.current.micEnabled).toBe(false);
     expect(result.current.cameraEnabled).toBe(false);
   });
+
+  it("removes tracks that end unexpectedly and keeps remaining media", async () => {
+    const microphone = new TestMediaStreamTrack("audio", "microphone");
+    const camera = new TestMediaStreamTrack("video", "camera");
+    getUserMedia.mockResolvedValue(
+      asMediaStream(new TestMediaStream([microphone, camera])),
+    );
+    const { result } = renderHook(() => useLocalMedia(), { wrapper: Wrapper });
+
+    await act(async () => {
+      await result.current.start();
+    });
+    act(() => camera.end());
+
+    expect(result.current.stream?.getTracks()).toEqual([microphone]);
+    expect(result.current.cameraEnabled).toBe(false);
+    expect(result.current.micEnabled).toBe(true);
+    expect(result.current.status).toBe("ready");
+    expect(result.current.error).toBe("The camera stopped unexpectedly.");
+
+    act(() => microphone.end());
+
+    expect(result.current.stream).toBeNull();
+    expect(result.current.micEnabled).toBe(false);
+    expect(result.current.status).toBe("error");
+    expect(result.current.error).toBe("The microphone stopped unexpectedly.");
+  });
+
+  it("ignores an ended event from a replaced track", async () => {
+    const oldCamera = new TestMediaStreamTrack("video", "old-camera");
+    const newCamera = new TestMediaStreamTrack("video", "new-camera");
+    getUserMedia
+      .mockResolvedValueOnce(asMediaStream(new TestMediaStream([oldCamera])))
+      .mockResolvedValueOnce(asMediaStream(new TestMediaStream([newCamera])));
+    const { result } = renderHook(() => useLocalMedia(), { wrapper: Wrapper });
+
+    await act(async () => {
+      await result.current.startCamera();
+    });
+    oldCamera.stop();
+    await act(async () => {
+      await result.current.startCamera();
+    });
+    act(() => oldCamera.end());
+
+    expect(result.current.stream?.getTracks()).toEqual([newCamera]);
+    expect(result.current.cameraEnabled).toBe(true);
+    expect(result.current.status).toBe("ready");
+    expect(result.current.error).toBeNull();
+  });
 });

@@ -23,6 +23,35 @@ export function LocalMediaProvider({ children }: { children: ReactNode }) {
   // Invalidates getUserMedia calls that resolve after stop or unmount.
   const generationRef = useRef(0);
 
+  const handleTrackEnded = useCallback((endedTrack: MediaStreamTrack): void => {
+    const currentStream = streamRef.current;
+
+    if (currentStream?.getTrackById(endedTrack.id) !== endedTrack) {
+      return;
+    }
+
+    const liveTracks = currentStream
+      .getTracks()
+      .filter((track) => track.readyState === "live");
+    const nextStream =
+      liveTracks.length > 0 ? new MediaStream(liveTracks) : null;
+
+    streamRef.current = nextStream;
+    setStream(nextStream);
+    setCameraEnabledState(
+      nextStream?.getVideoTracks().some((track) => track.enabled) ?? false,
+    );
+    setMicEnabledState(
+      nextStream?.getAudioTracks().some((track) => track.enabled) ?? false,
+    );
+    setStatus(nextStream ? "ready" : "error");
+    setError(
+      endedTrack.kind === "video"
+        ? "The camera stopped unexpectedly."
+        : "The microphone stopped unexpectedly.",
+    );
+  }, []);
+
   useEffect(() => {
     return () => {
       generationRef.current += 1;
@@ -65,6 +94,14 @@ export function LocalMediaProvider({ children }: { children: ReactNode }) {
           throw cancelledMediaRequest();
         }
 
+        for (const track of acquiredStream.getTracks()) {
+          track.addEventListener(
+            "ended",
+            () => handleTrackEnded(track),
+            { once: true },
+          );
+        }
+
         const existingTracks = streamRef.current?.getTracks().filter(
           (track) => track.readyState === "live",
         ) ?? [];
@@ -105,7 +142,7 @@ export function LocalMediaProvider({ children }: { children: ReactNode }) {
     );
 
     return request;
-  }, []);
+  }, [handleTrackEnded]);
 
   const start = useCallback(
     (): Promise<MediaStream> => requestMedia({ audio: true, video: true }),

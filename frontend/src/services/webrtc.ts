@@ -23,7 +23,7 @@ type SendIceCandidate = (
 ) => Promise<void>;
 
 export interface WebRTCSession {
-  addLocalStream: (localStream: MediaStream) => boolean;
+  setLocalStream: (localStream: MediaStream) => Promise<boolean>;
   ensureReceivingCapacity: (capacity: ReceivingCapacity) => void;
   createOffer: () => Promise<string>;
   startIceCandidateSignaling: (sendCandidate: SendIceCandidate) => void;
@@ -46,6 +46,7 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     resolve: () => void;
     reject: (error: Error) => void;
   }>();
+  const localSenders = new Map<"audio" | "video", RTCRtpSender>();
 
   pc.addEventListener("track", (event) => {
     options.onRemoteTrack({
@@ -89,8 +90,6 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     console.error("ICE candidate error:", event);
   });
 
-  const localTrackIds = new Set<string>();
-
   function queueIceCandidate(
     candidate: WebRTCIceCandidatePayload | null,
   ): void {
@@ -130,22 +129,32 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     }
   }
 
-  function addLocalStream(localStream: MediaStream): boolean {
+  async function setLocalStream(localStream: MediaStream): Promise<boolean> {
     if (closed) {
       throw new Error("WebRTC session has already closed");
     }
 
-    let addedTrack = false;
+    let negotiationNeeded = false;
 
     for (const track of localStream.getTracks()) {
-      if (localTrackIds.has(track.id)) continue;
+      if (track.kind !== "audio" && track.kind !== "video") {
+        continue;
+      }
 
-      pc.addTrack(track, localStream);
-      localTrackIds.add(track.id);
-      addedTrack = true;
+      const sender = localSenders.get(track.kind);
+
+      if (sender) {
+        if (sender.track !== track) {
+          await sender.replaceTrack(track);
+        }
+        continue;
+      }
+
+      localSenders.set(track.kind, pc.addTrack(track, localStream));
+      negotiationNeeded = true;
     }
 
-    return addedTrack;
+    return negotiationNeeded;
   }
 
   function ensureReceivingCapacity(capacity: ReceivingCapacity): void {
@@ -248,6 +257,7 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
     iceCandidateSendFailed = true;
     sendIceCandidate = null;
     pendingIceCandidates.length = 0;
+    localSenders.clear();
     rejectConnectionWaiters(new Error("WebRTC session closed"));
 
     for (const receiver of pc.getReceivers()) {
@@ -258,7 +268,7 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
   }
 
   return {
-    addLocalStream,
+    setLocalStream,
     ensureReceivingCapacity,
     createOffer,
     startIceCandidateSignaling,

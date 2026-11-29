@@ -195,7 +195,10 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
 
     function requireCurrentSession(): void {
       if (sessionRef.current !== session) {
-        throw new Error("WebRTC session is no longer active");
+        throw new DOMException(
+          "WebRTC session is no longer active",
+          "AbortError",
+        );
       }
     }
 
@@ -213,7 +216,8 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
       requireCurrentSession();
 
       if (initialLocalStream) {
-        session.addLocalStream(initialLocalStream);
+        await session.setLocalStream(initialLocalStream);
+        requireCurrentSession();
       }
 
       session.ensureReceivingCapacity({ audio: 1, video: 1 });
@@ -407,10 +411,22 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
 
     await enqueueNegotiation(async () => {
       if (sessionRef.current !== session) {
-        throw new Error("WebRTC session is no longer active");
+        throw new DOMException(
+          "WebRTC session is no longer active",
+          "AbortError",
+        );
       }
 
-      if (!session.addLocalStream(localStream)) {
+      const negotiationNeeded = await session.setLocalStream(localStream);
+
+      if (sessionRef.current !== session) {
+        throw new DOMException(
+          "WebRTC session is no longer active",
+          "AbortError",
+        );
+      }
+
+      if (!negotiationNeeded) {
         return;
       }
 

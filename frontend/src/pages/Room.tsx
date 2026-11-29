@@ -1,5 +1,5 @@
 import { Navigate, useNavigate } from "react-router-dom";
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import { useWebTransport } from "../hooks/useWebTransport";
 import { useRoom } from "../hooks/useRoom";
@@ -27,6 +27,10 @@ export default function Room() {
     localMedia.stream?.getVideoTracks().some(isLiveTrack) ?? false;
   const hasMicrophoneTrack =
     localMedia.stream?.getAudioTracks().some(isLiveTrack) ?? false;
+  const previousTrackAvailabilityRef = useRef({
+    camera: hasCameraTrack,
+    microphone: hasMicrophoneTrack,
+  });
   const syncMediaState = useEffectEvent(() =>
     updateMediaState({
       cameraEnabled: localMedia.cameraEnabled,
@@ -56,6 +60,26 @@ export default function Room() {
       stopCallMedia();
     }
   }, [roomId, startCallMedia, stopCallMedia, userId]);
+
+  useEffect(() => {
+    const previous = previousTrackAvailabilityRef.current;
+    previousTrackAvailabilityRef.current = {
+      camera: hasCameraTrack,
+      microphone: hasMicrophoneTrack,
+    };
+
+    if (previous.camera && !hasCameraTrack) {
+      void updateMediaState({ cameraEnabled: false }).catch((err) => {
+        console.error("Could not report ended camera track", err);
+      });
+    }
+
+    if (previous.microphone && !hasMicrophoneTrack) {
+      void updateMediaState({ microphoneEnabled: false }).catch((err) => {
+        console.error("Could not report ended microphone track", err);
+      });
+    }
+  }, [hasCameraTrack, hasMicrophoneTrack, updateMediaState]);
 
   if (!room || !transport.user) {
     return <Navigate to="/" replace />;

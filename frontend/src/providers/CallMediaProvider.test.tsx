@@ -59,7 +59,7 @@ let callbacks!: SessionCallbacks;
 
 function makeSession() {
   return {
-    addLocalStream: vi.fn(() => true),
+    setLocalStream: vi.fn(async () => true),
     ensureReceivingCapacity: vi.fn(),
     createOffer: vi.fn(async () => "offer-sdp"),
     startIceCandidateSignaling: vi.fn(),
@@ -153,6 +153,33 @@ describe("CallMediaProvider", () => {
     expect(result.current.status).toBe("connected");
   });
 
+  it("treats session closure during local track attachment as cancellation", async () => {
+    const camera = new TestMediaStreamTrack("video", "camera");
+    localMedia.stream = asMediaStream(new TestMediaStream([camera]));
+    localMedia.status = "ready";
+    const attaching = deferred<boolean>();
+    session.setLocalStream.mockReturnValue(attaching.promise);
+    const { result } = renderHook(() => useCallMedia(), { wrapper: Wrapper });
+
+    let starting!: ReturnType<typeof result.current.start>;
+    act(() => {
+      starting = result.current.start();
+    });
+    const expectation = expect(starting).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await waitFor(() => expect(session.setLocalStream).toHaveBeenCalledOnce());
+
+    act(() => result.current.stop());
+    attaching.resolve(true);
+
+    await act(async () => {
+      await expectation;
+    });
+    expect(result.current.status).toBe("idle");
+    expect(result.current.error).toBeNull();
+  });
+
   it("serializes server-requested renegotiations", async () => {
     const firstRenegotiation = deferred<ReturnType<typeof answer>>();
     transport.request
@@ -211,7 +238,7 @@ describe("CallMediaProvider", () => {
     });
 
     expect(localMedia.startCamera).toHaveBeenCalledOnce();
-    expect(session.addLocalStream).toHaveBeenCalledWith(cameraStream);
+    expect(session.setLocalStream).toHaveBeenCalledWith(cameraStream);
     expect(session.createOffer).toHaveBeenCalledTimes(2);
     expect(transport.request).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: "webrtc-offer" }),
@@ -219,6 +246,24 @@ describe("CallMediaProvider", () => {
     expect(session.applyAnswer).toHaveBeenLastCalledWith(
       "publish-camera-answer-sdp",
     );
+  });
+
+  it("does not renegotiate when replacing an existing sender track", async () => {
+    const camera = new TestMediaStreamTrack("video", "replacement-camera");
+    const cameraStream = asMediaStream(new TestMediaStream([camera]));
+    localMedia.startCamera.mockResolvedValue(cameraStream);
+    session.setLocalStream.mockResolvedValue(false);
+    transport.request.mockResolvedValue(answer("initial"));
+    const { result } = renderHook(() => useCallMedia(), { wrapper: Wrapper });
+
+    await act(async () => {
+      await result.current.start();
+      await result.current.publishLocalMedia("video");
+    });
+
+    expect(session.setLocalStream).toHaveBeenCalledWith(cameraStream);
+    expect(session.createOffer).toHaveBeenCalledOnce();
+    expect(transport.request).toHaveBeenCalledOnce();
   });
 
   it("moves a reused receiver slot to its new participant", async () => {

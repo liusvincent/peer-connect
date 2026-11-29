@@ -202,4 +202,36 @@ describe("Room", () => {
       microphoneEnabled: false,
     });
   });
+
+  it("reports when a live local track disappears", async () => {
+    const camera = { readyState: "live" };
+    localMedia.cameraEnabled = true;
+    localMedia.stream = {
+      getVideoTracks: () => [camera],
+      getAudioTracks: () => [],
+    } as unknown as MediaStream;
+    const view = renderRoom();
+    await waitFor(() => expect(callMedia.start).toHaveBeenCalledOnce());
+    room.updateMediaState.mockClear();
+
+    camera.readyState = "ended";
+    localMedia.cameraEnabled = false;
+    view.rerender(
+      <MemoryRouter initialEntries={["/room/room-1"]}>
+        <Routes>
+          <Route path="/room/:roomId" element={<Room />} />
+          <Route path="*" element={<Destination />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(room.updateMediaState).toHaveBeenCalledWith({
+        cameraEnabled: false,
+      });
+    });
+    expect(room.updateMediaState).not.toHaveBeenCalledWith(
+      expect.objectContaining({ microphoneEnabled: false }),
+    );
+  });
 });
