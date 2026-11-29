@@ -20,8 +20,14 @@ type RoomEntryKind = "creating" | "joining";
 
 type PendingRoomOperation =
   | {
-      kind: RoomEntryKind;
+      kind: "creating";
       operationKey: string;
+      promise: Promise<Room>;
+    }
+  | {
+      kind: "joining";
+      operationKey: string;
+      controller: AbortController;
       promise: Promise<Room>;
     }
   | {
@@ -37,13 +43,16 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     request: requestTransport,
   } = transport;
   const roomRoute = useMatch("/room/:roomId");
+  const lobbyRoute = useMatch("/lobby/:roomId");
   const currentRoomId = roomRoute?.params.roomId ?? null;
+  const currentLobbyId = lobbyRoute?.params.roomId ?? null;
 
   const [room, setRoom] = useState<Room | null>(null);
   const [status, setStatus] = useState<RoomStatus>("idle");
   // Enforces single-flight behavior before a status update can re-render the UI.
   const pendingOperationRef = useRef<PendingRoomOperation | null>(null);
   const previousRoomIdRef = useRef(currentRoomId);
+  const previousLobbyIdRef = useRef(currentLobbyId);
 
   const activeRoom = transport.status === "disconnected" ? null : room;
   const activeStatus =
@@ -86,9 +95,12 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     }
 
     setStatus(kind);
+    const controller = kind === "joining" ? new AbortController() : undefined;
 
     const promise = operation()
       .then((joinedRoom) => {
+        controller?.signal.throwIfAborted();
+
         if (pendingOperationRef.current?.promise === promise) {
           setRoom(joinedRoom);
           setStatus("joined");
@@ -96,9 +108,15 @@ export function RoomProvider({ children }: { children: ReactNode }) {
 
         return joinedRoom;
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         if (pendingOperationRef.current?.promise === promise) {
           setStatus("idle");
+        }
+
+        if (controller?.signal.aborted) {
+          // A connection may have completed while the route was changing.
+          await disconnectTransport();
+          throw controller.signal.reason;
         }
 
         throw error;
@@ -109,7 +127,9 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         }
       });
 
-    pendingOperationRef.current = { kind, operationKey, promise };
+    pendingOperationRef.current = controller
+      ? { kind: "joining", operationKey, controller, promise }
+      : { kind: "creating", operationKey, promise };
     return promise;
   }
 
@@ -195,6 +215,26 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     pendingOperationRef.current = { kind: "leaving", promise };
     return promise;
   }, [disconnectTransport, requestTransport, room]);
+
+  useEffect(() => {
+    const previousLobbyId = previousLobbyIdRef.current;
+    previousLobbyIdRef.current = currentLobbyId;
+
+    const leftLobbyRoute =
+      previousLobbyId !== null && previousLobbyId !== currentLobbyId;
+
+    const pending = pendingOperationRef.current;
+
+    if (!leftLobbyRoute || pending?.kind !== "joining") {
+      return;
+    }
+
+    pending.controller.abort();
+
+    void disconnectTransport().catch((err) => {
+      console.error("Could not cancel room entry", err);
+    });
+  }, [currentLobbyId, disconnectTransport]);
 
   useEffect(() => {
     const previousRoomId = previousRoomIdRef.current;

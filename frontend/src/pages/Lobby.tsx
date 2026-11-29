@@ -40,6 +40,8 @@ export default function Lobby() {
       const room = await joinRoom(targetRoomId, userName);
       navigate(`/room/${encodeURIComponent(room.id)}`);
     } catch (err) {
+      if (isAbortError(err)) return;
+
       console.error(err);
       setLobbyError("Could not join the room.");
     }
@@ -101,4 +103,8 @@ export default function Lobby() {
       )}
     </main>
   );
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
 }
