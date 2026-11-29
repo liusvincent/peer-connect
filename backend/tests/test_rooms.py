@@ -431,6 +431,38 @@ class TestRoomLifecycle:
 
 class TestRoomManagerConcurrency:
     @pytest.mark.asyncio
+    async def test_create_room_uses_human_friendly_id(self):
+        manager = RoomManager()
+
+        room = await manager.create_room(
+            Participant(id="user-1", name="Alice")
+        )
+
+        parts = room.id.split("-")
+        assert [len(part) for part in parts] == [3, 4, 3]
+        assert all(part.isascii() and part.isalpha() and part.islower() for part in parts)
+
+    @pytest.mark.asyncio
+    async def test_create_room_retries_id_collision(self, monkeypatch):
+        manager = RoomManager()
+        manager.rooms["abc-defg-hij"] = Room("abc-defg-hij")
+        generate_room_id = MagicMock(
+            side_effect=["abc-defg-hij", "klm-nopq-rst"]
+        )
+        monkeypatch.setattr(
+            rooms_module,
+            "_generate_room_id",
+            generate_room_id,
+        )
+
+        room = await manager.create_room(
+            Participant(id="user-1", name="Alice")
+        )
+
+        assert room.id == "klm-nopq-rst"
+        assert generate_room_id.call_count == 2
+
+    @pytest.mark.asyncio
     async def test_slow_room_does_not_block_other_rooms(self):
         manager = RoomManager()
         slow_room = Room("slow-room")

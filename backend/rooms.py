@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
+import string
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from uuid import uuid4
 
 from aiortc import MediaStreamTrack
 from aiortc.contrib.media import MediaBlackhole, MediaRelay
@@ -13,6 +14,13 @@ from errors import ApplicationError, ErrorCode
 
 
 logger = logging.getLogger(__name__)
+
+_ROOM_ID_ALPHABET = string.ascii_lowercase
+
+
+def _generate_room_id() -> str:
+    value = "".join(secrets.choice(_ROOM_ID_ALPHABET) for _ in range(10))
+    return f"{value[:3]}-{value[3:7]}-{value[7:]}"
 
 
 @dataclass(slots=True)
@@ -487,19 +495,13 @@ class RoomManager:
         async with self.lock:
             self._ensure_open()
 
-        room = Room(str(uuid4()))
-        await room.add_participant(participant)
+            room_id = _generate_room_id()
+            while room_id in self.rooms or room_id in self._closing_rooms:
+                room_id = _generate_room_id()
 
-        async with self.lock:
-            if self.closed:
-                should_reject = True
-            else:
-                should_reject = False
-                self.rooms[room.id] = room
-
-        if should_reject:
-            await room.close()
-            raise ApplicationError(ErrorCode.ROOM_MANAGER_CLOSED)
+            room = Room(room_id)
+            await room.add_participant(participant)
+            self.rooms[room.id] = room
 
         return room
 
