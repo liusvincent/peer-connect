@@ -78,6 +78,14 @@ class TestRoomState:
         assert participant.microphone_enabled is False
         notified_room.assert_called_once_with(room)
 
+        await room.update_media_state(
+            participant.id,
+            microphone_enabled=True,
+        )
+
+        assert participant.camera_enabled is True
+        assert participant.microphone_enabled is True
+
     @pytest.mark.asyncio
     async def test_join_is_idempotent_for_same_participant(self):
         room = Room("room-1")

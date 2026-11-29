@@ -1,7 +1,7 @@
 """File for standardized messaging over the WebTransport"""
 
 from typing import Annotated, Literal
-from pydantic import BaseModel, Field, TypeAdapter, ConfigDict
+from pydantic import BaseModel, Field, TypeAdapter, ConfigDict, model_validator
 
 # Shared Model
 
@@ -74,8 +74,15 @@ class LeaveRoomRequest(ClientRequestBase):
 
 class UpdateMediaStateRequest(ClientRequestBase):
     type: Literal["update-media-state"]
-    camera_enabled: bool
-    microphone_enabled: bool
+    camera_enabled: bool | None = None
+    microphone_enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def require_update(self):
+        if self.camera_enabled is None and self.microphone_enabled is None:
+            raise ValueError("at least one media state must be provided")
+
+        return self
 
 
 ClientRequest = Annotated[

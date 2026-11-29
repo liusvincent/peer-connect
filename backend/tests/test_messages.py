@@ -73,14 +73,21 @@ def test_parse_media_state_update():
         {
             "type": "update-media-state",
             "request_id": "request-1",
-            "camera_enabled": True,
             "microphone_enabled": False,
         }
     )
 
     assert isinstance(message, UpdateMediaStateRequest)
-    assert message.camera_enabled is True
+    assert message.camera_enabled is None
     assert message.microphone_enabled is False
+
+    with pytest.raises(ValidationError):
+        parse_client_message(
+            {
+                "type": "update-media-state",
+                "request_id": "request-2",
+            }
+        )
 
 
 @pytest.mark.parametrize(

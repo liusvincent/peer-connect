@@ -174,8 +174,8 @@ class Room:
         self,
         participant_id: str,
         *,
-        camera_enabled: bool,
-        microphone_enabled: bool,
+        camera_enabled: bool | None = None,
+        microphone_enabled: bool | None = None,
     ) -> None:
         async with self.lock:
             self._ensure_open()
@@ -184,8 +184,11 @@ class Room:
             if participant is None:
                 raise ApplicationError(ErrorCode.PARTICIPANT_NOT_FOUND)
 
-            participant.camera_enabled = camera_enabled
-            participant.microphone_enabled = microphone_enabled
+            if camera_enabled is not None:
+                participant.camera_enabled = camera_enabled
+
+            if microphone_enabled is not None:
+                participant.microphone_enabled = microphone_enabled
 
         await self.notify_room_updated()
 
@@ -534,8 +537,8 @@ class RoomManager:
         participant_id: str,
         room_id: str,
         *,
-        camera_enabled: bool,
-        microphone_enabled: bool,
+        camera_enabled: bool | None = None,
+        microphone_enabled: bool | None = None,
     ) -> None:
         room = await self._get_room(room_id)
         await room.update_media_state(

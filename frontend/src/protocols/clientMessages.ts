@@ -27,8 +27,8 @@ export type LeaveRoomRequest = ClientRequestBase & {
 
 export type UpdateMediaStateRequest = ClientRequestBase & {
   type: "update-media-state";
-  camera_enabled: boolean;
-  microphone_enabled: boolean;
+  camera_enabled?: boolean;
+  microphone_enabled?: boolean;
 };
 
 export type ClientRequest =

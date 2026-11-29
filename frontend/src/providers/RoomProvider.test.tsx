@@ -210,15 +210,19 @@ describe("RoomProvider", () => {
       await result.current.room.joinRoom("room-1", "Vincent");
     });
     await act(async () => {
-      await result.current.room.updateMediaState(true, false);
+      await result.current.room.updateMediaState({
+        microphoneEnabled: false,
+      });
     });
 
     expect(transport.request).toHaveBeenLastCalledWith(
       expect.objectContaining({
         type: "update-media-state",
-        camera_enabled: true,
         microphone_enabled: false,
       }),
     );
+    expect(
+      transport.request.mock.calls.at(-1)?.[0],
+    ).not.toHaveProperty("camera_enabled");
   });
 });

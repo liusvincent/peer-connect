@@ -8,6 +8,16 @@ export type RoomStatus =
   | "joined"
   | "leaving";
 
+export type MediaStateUpdate =
+  | {
+      cameraEnabled: boolean;
+      microphoneEnabled?: boolean;
+    }
+  | {
+      cameraEnabled?: boolean;
+      microphoneEnabled: boolean;
+    };
+
 type RoomContextValue = {
   room: Room | null;
   status: RoomStatus;
@@ -15,10 +25,7 @@ type RoomContextValue = {
   createRoom: (userName: string) => Promise<Room>;
   joinRoom: (roomId: string, userName: string) => Promise<Room>;
   leaveRoom: () => Promise<void>;
-  updateMediaState: (
-    cameraEnabled: boolean,
-    microphoneEnabled: boolean,
-  ) => Promise<void>;
+  updateMediaState: (update: MediaStateUpdate) => Promise<void>;
 };
 
 export const RoomContext = createContext<RoomContextValue | undefined>(

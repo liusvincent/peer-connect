@@ -1,4 +1,10 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   MemoryRouter,
@@ -103,7 +109,10 @@ describe("Room", () => {
 
     await waitFor(() => expect(callMedia.start).toHaveBeenCalledOnce());
     await waitFor(() => {
-      expect(room.updateMediaState).toHaveBeenCalledWith(false, false);
+      expect(room.updateMediaState).toHaveBeenCalledWith({
+        cameraEnabled: false,
+        microphoneEnabled: false,
+      });
     });
     view.unmount();
 
@@ -147,8 +156,9 @@ describe("Room", () => {
 
     expect(callMedia.publishLocalMedia).toHaveBeenCalledWith(kind);
     expect(room.updateMediaState).toHaveBeenCalledWith(
-      kind === "video",
-      kind === "audio",
+      kind === "video"
+        ? { cameraEnabled: true }
+        : { microphoneEnabled: true },
     );
   });
 
@@ -164,7 +174,32 @@ describe("Room", () => {
     await user.click(screen.getAllByRole("button")[0]);
 
     expect(localMedia.setCameraEnabled).toHaveBeenCalledWith(false);
-    expect(room.updateMediaState).toHaveBeenCalledWith(false, false);
+    expect(room.updateMediaState).toHaveBeenCalledWith({
+      cameraEnabled: false,
+    });
     expect(callMedia.publishLocalMedia).not.toHaveBeenCalled();
+  });
+
+  it("does not overwrite concurrent camera and microphone changes", () => {
+    localMedia.cameraEnabled = true;
+    localMedia.micEnabled = true;
+    localMedia.stream = {
+      getVideoTracks: () => [{ readyState: "live" }],
+      getAudioTracks: () => [{ readyState: "live" }],
+    } as unknown as MediaStream;
+    renderRoom();
+    const buttons = screen.getAllByRole("button");
+
+    act(() => {
+      fireEvent.click(buttons[0]);
+      fireEvent.click(buttons[1]);
+    });
+
+    expect(room.updateMediaState).toHaveBeenCalledWith({
+      cameraEnabled: false,
+    });
+    expect(room.updateMediaState).toHaveBeenCalledWith({
+      microphoneEnabled: false,
+    });
   });
 });

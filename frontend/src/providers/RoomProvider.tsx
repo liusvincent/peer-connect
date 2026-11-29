@@ -10,6 +10,7 @@ import { useMatch } from "react-router-dom";
 import { useWebTransport } from "../hooks/useWebTransport";
 import {
   RoomContext,
+  type MediaStateUpdate,
   type RoomStatus,
 } from "../contexts/RoomContext";
 
@@ -217,8 +218,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   }, [disconnectTransport, requestTransport, room]);
 
   const updateMediaState = useCallback(async (
-    cameraEnabled: boolean,
-    microphoneEnabled: boolean,
+    update: MediaStateUpdate,
   ): Promise<void> => {
     if (status !== "joined") {
       throw new Error("Not currently in a room");
@@ -227,8 +227,12 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     const message = {
       request_id: crypto.randomUUID(),
       type: "update-media-state",
-      camera_enabled: cameraEnabled,
-      microphone_enabled: microphoneEnabled,
+      ...(update.cameraEnabled === undefined
+        ? {}
+        : { camera_enabled: update.cameraEnabled }),
+      ...(update.microphoneEnabled === undefined
+        ? {}
+        : { microphone_enabled: update.microphoneEnabled }),
     } satisfies ClientRequest;
 
     await requestTransport(message);

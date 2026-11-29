@@ -28,7 +28,10 @@ export default function Room() {
   const hasMicrophoneTrack =
     localMedia.stream?.getAudioTracks().some(isLiveTrack) ?? false;
   const syncMediaState = useEffectEvent(() =>
-    updateMediaState(localMedia.cameraEnabled, localMedia.micEnabled),
+    updateMediaState({
+      cameraEnabled: localMedia.cameraEnabled,
+      microphoneEnabled: localMedia.micEnabled,
+    }),
   );
 
   useEffect(() => {
@@ -64,7 +67,7 @@ export default function Room() {
       localMedia.setCameraEnabled(enabled);
 
       try {
-        await updateMediaState(enabled, localMedia.micEnabled);
+        await updateMediaState({ cameraEnabled: enabled });
       } catch (err) {
         console.error("Could not update camera state", err);
       }
@@ -73,7 +76,7 @@ export default function Room() {
 
     try {
       await callMedia.publishLocalMedia("video");
-      await updateMediaState(true, localMedia.micEnabled);
+      await updateMediaState({ cameraEnabled: true });
     } catch (err) {
       console.error("Could not publish camera media", err);
     }
@@ -85,7 +88,7 @@ export default function Room() {
       localMedia.setMicEnabled(enabled);
 
       try {
-        await updateMediaState(localMedia.cameraEnabled, enabled);
+        await updateMediaState({ microphoneEnabled: enabled });
       } catch (err) {
         console.error("Could not update microphone state", err);
       }
@@ -94,7 +97,7 @@ export default function Room() {
 
     try {
       await callMedia.publishLocalMedia("audio");
-      await updateMediaState(localMedia.cameraEnabled, true);
+      await updateMediaState({ microphoneEnabled: true });
     } catch (err) {
       console.error("Could not publish microphone media", err);
     }
