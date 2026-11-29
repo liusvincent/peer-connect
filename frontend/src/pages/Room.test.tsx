@@ -1,0 +1,122 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+} from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import Room from "./Room";
+
+const transport = vi.hoisted(() => ({
+  user: { id: "participant-1", name: "Vincent" },
+}));
+
+const room = vi.hoisted(() => ({
+  room: {
+    id: "room-1",
+    participants: {
+      "participant-1": { id: "participant-1", name: "Vincent" },
+    },
+  },
+  status: "joined",
+  leaveRoom: vi.fn(),
+}));
+
+const localMedia = vi.hoisted(() => ({
+  stream: null,
+  status: "idle",
+  error: null,
+  cameraEnabled: false,
+  micEnabled: false,
+  setCameraEnabled: vi.fn(),
+  setMicEnabled: vi.fn(),
+}));
+
+const callMedia = vi.hoisted(() => ({
+  status: "connected",
+  error: null,
+  remoteMedia: [],
+  start: vi.fn(),
+  stop: vi.fn(),
+  publishLocalMedia: vi.fn(),
+}));
+
+vi.mock("../hooks/useWebTransport", () => ({
+  useWebTransport: () => transport,
+}));
+
+vi.mock("../hooks/useRoom", () => ({
+  useRoom: () => room,
+}));
+
+vi.mock("../hooks/useLocalMedia", () => ({
+  useLocalMedia: () => localMedia,
+}));
+
+vi.mock("../hooks/useCallMedia", () => ({
+  useCallMedia: () => callMedia,
+}));
+
+function Destination() {
+  return <div>{useLocation().pathname}</div>;
+}
+
+function renderRoom() {
+  return render(
+    <MemoryRouter initialEntries={["/room/room-1"]}>
+      <Routes>
+        <Route path="/room/:roomId" element={<Room />} />
+        <Route path="*" element={<Destination />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+describe("Room", () => {
+  beforeEach(() => {
+    room.status = "joined";
+    room.leaveRoom.mockReset().mockResolvedValue(undefined);
+    localMedia.stream = null;
+    localMedia.status = "idle";
+    localMedia.cameraEnabled = false;
+    localMedia.micEnabled = false;
+    callMedia.status = "connected";
+    callMedia.start.mockReset().mockResolvedValue(undefined);
+    callMedia.stop.mockReset();
+    callMedia.publishLocalMedia.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("starts call media on entry and stops it on unmount", async () => {
+    const view = renderRoom();
+
+    await waitFor(() => expect(callMedia.start).toHaveBeenCalledOnce());
+    view.unmount();
+
+    expect(callMedia.stop).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the room and returns home", async () => {
+    const user = userEvent.setup();
+    renderRoom();
+
+    await user.click(screen.getAllByRole("button")[2]);
+
+    expect(room.leaveRoom).toHaveBeenCalledOnce();
+    expect(await screen.findByText("/")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["video", 0],
+    ["audio", 1],
+  ] as const)("publishes missing %s media", async (kind, buttonIndex) => {
+    const user = userEvent.setup();
+    renderRoom();
+
+    await user.click(screen.getAllByRole("button")[buttonIndex]);
+
+    expect(callMedia.publishLocalMedia).toHaveBeenCalledWith(kind);
+  });
+});
