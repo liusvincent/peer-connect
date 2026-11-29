@@ -1,4 +1,9 @@
-import { useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import {
   WebTransportContext,
@@ -11,7 +16,7 @@ import {
   disconnectWebTransport,
   sendWebTransportRequest,
   sendMessage,
-  listenToServerEvent
+  listenToServerEvent,
 } from "../services/webtransport";
 
 import type {
@@ -30,51 +35,7 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
   const connectedRef = useRef(false);
   const connectionPromiseRef = useRef<Promise<void> | null>(null);
 
-  async function connect(userName: string): Promise<void> {
-    if (connectedRef.current) return;
-
-    if (connectionPromiseRef.current) {
-      return connectionPromiseRef.current;
-    }
-
-    setStatus("connecting");
-
-    const connectionPromise = initializeConnection(userName);
-    connectionPromiseRef.current = connectionPromise;
-
-    try {
-      return await connectionPromise;
-    } finally {
-      if (connectionPromiseRef.current === connectionPromise) {
-        connectionPromiseRef.current = null;
-      }
-    }
-  }
-
-  async function initializeConnection(userName: string): Promise<void> {
-    await connectWebTransport(handleClose);
-
-    try {
-      const message = {
-        request_id: crypto.randomUUID(),
-        type: "create-user",
-        user_name: userName,
-      } satisfies ClientRequest;
-
-      const response = await sendWebTransportRequest(message);
-
-      connectedRef.current = true;
-
-      setUser({ id: response.id, name: userName });
-      setIceServers(response.ice_servers.map(toRTCIceServer));
-      setStatus("connected");
-    } catch (err) {
-      await disconnectWebTransport(err);
-      throw err;
-    }
-  }
-
-  function handleClose(err?: unknown): void {
+  const handleClose = useCallback((err?: unknown): void => {
     if (err) {
       console.error("WebTransport Disconnected", err);
     }
@@ -84,38 +45,87 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setIceServers([]);
     setStatus("disconnected");
-  }
+  }, []);
 
-  async function disconnect(): Promise<void> {
+  const connect = useCallback(async (userName: string): Promise<void> => {
+    if (connectedRef.current) return;
+
+    if (connectionPromiseRef.current) {
+      return connectionPromiseRef.current;
+    }
+
+    setStatus("connecting");
+
+    const connectionPromise = (async () => {
+      await connectWebTransport(handleClose);
+
+      try {
+        const message = {
+          request_id: crypto.randomUUID(),
+          type: "create-user",
+          user_name: userName,
+        } satisfies ClientRequest;
+
+        const response = await sendWebTransportRequest(message);
+
+        connectedRef.current = true;
+
+        setUser({ id: response.id, name: userName });
+        setIceServers(response.ice_servers.map(toRTCIceServer));
+        setStatus("connected");
+      } catch (err) {
+        await disconnectWebTransport(err);
+        throw err;
+      }
+    })();
+
+    connectionPromiseRef.current = connectionPromise;
+
+    try {
+      return await connectionPromise;
+    } finally {
+      if (connectionPromiseRef.current === connectionPromise) {
+        connectionPromiseRef.current = null;
+      }
+    }
+  }, [handleClose]);
+
+  const disconnect = useCallback(async (): Promise<void> => {
     if (!connectedRef.current && !connectionPromiseRef.current) {
       return;
     }
 
     setStatus("disconnecting");
     await disconnectWebTransport();
-  }
+  }, []);
 
-  async function request<T extends ClientRequest>(
-    message: T,
-  ): Promise<ResponseFor<T["type"]>> {
-    if (!connectedRef.current) {
-      return Promise.reject(new Error("WebTransport is not connected"));
-    }
-    return sendWebTransportRequest(message);
-  }
+  const request = useCallback(
+    async <T extends ClientRequest>(
+      message: T,
+    ): Promise<ResponseFor<T["type"]>> => {
+      if (!connectedRef.current) {
+        return Promise.reject(new Error("WebTransport is not connected"));
+      }
+      return sendWebTransportRequest(message);
+    },
+    [],
+  );
 
-  async function sendEvent<T extends ClientEvent>(message: T): Promise<void> {
-    if (!connectedRef.current) {
-      return Promise.reject(new Error("WebTransport is not connected"));
-    }
-    await sendMessage(message);
-  }
+  const sendEvent = useCallback(
+    async <T extends ClientEvent>(message: T): Promise<void> => {
+      if (!connectedRef.current) {
+        return Promise.reject(new Error("WebTransport is not connected"));
+      }
+      await sendMessage(message);
+    },
+    [],
+  );
 
-  function listen(
+  const listen = useCallback(function listen(
     listener: (event: ServerEvent) => void | Promise<void>,
   ): () => void {
     return listenToServerEvent(listener);
-  }
+  }, []);
 
   return (
     <WebTransportContext.Provider

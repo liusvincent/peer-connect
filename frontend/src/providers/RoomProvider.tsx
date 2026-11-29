@@ -8,18 +8,19 @@ import type { ClientRequest, ServerEvent } from "../protocols";
 
 export function RoomProvider({ children }: { children: ReactNode }) {
   const transport = useWebTransport();
+  const { listen: listenToTransport } = transport;
 
   const [room, setRoom] = useState<Room | null>(null);
 
   const activeRoom = transport.status === "disconnected" ? null : room;
 
   useEffect(() => {
-    return transport.listen((event: ServerEvent) => {
+    return listenToTransport((event: ServerEvent) => {
       if (event.type === "room-updated") {
         setRoom(event.room);
       }
     });
-  }, [transport]);
+  }, [listenToTransport]);
 
   function ensureDisconnected(): void {
     if (transport.status !== "disconnected") {

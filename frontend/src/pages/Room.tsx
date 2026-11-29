@@ -15,20 +15,23 @@ export default function Room() {
   const { room, leaveRoom } = useRoom();
   const localMedia = useLocalMedia();
   const callMedia = useCallMedia();
+  const roomId = room?.id;
+  const userId = transport.user?.id;
+  const { start: startCallMedia, stop: stopCallMedia } = callMedia;
 
   useEffect(() => {
-    if (!room || !transport.user) {
+    if (!roomId || !userId) {
       return;
     }
 
-    void callMedia.start().catch((err) => {
+    void startCallMedia().catch((err) => {
       console.error("Could not start the call", err);
     });
 
     return () => {
-      callMedia.stop()
+      stopCallMedia();
     }
-  }, []);
+  }, [roomId, startCallMedia, stopCallMedia, userId]);
 
   if (!room || !transport.user) {
     return <Navigate to="/" replace />;

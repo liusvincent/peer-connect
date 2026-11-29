@@ -1,4 +1,10 @@
-import { useState, useRef, useEffect, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import {
   LocalMediaContext,
@@ -14,44 +20,31 @@ export function LocalMediaProvider({ children }: { children: ReactNode }) {
 
   const streamRef = useRef<MediaStream | null>(null);
   const startPromiseRef = useRef<Promise<MediaStream> | null>(null);
+  // Invalidates getUserMedia calls that resolve after stop or unmount.
+  const generationRef = useRef(0);
 
   useEffect(() => {
     return () => {
+      generationRef.current += 1;
+      startPromiseRef.current = null;
       stopTracks(streamRef.current);
       streamRef.current = null;
     };
   }, []);
 
-  async function start(): Promise<MediaStream> {
-    if (streamRef.current) {
-      return streamRef.current;
-    }
-
-    if (startPromiseRef.current) {
-      return startPromiseRef.current;
-    }
-
-    setStatus("requesting");
-    setError(null);
-
-    const startPromise = acquireMedia();
-    startPromiseRef.current = startPromise;
-
-    try {
-      return await startPromise;
-    } finally {
-      if (startPromiseRef.current === startPromise) {
-        startPromiseRef.current = null;
-      }
-    }
-  }
-
-  async function acquireMedia(): Promise<MediaStream> {
+  const acquireMedia = useCallback(async (
+    generation: number,
+  ): Promise<MediaStream> => {
     try {
       const acquiredStream = await navigator.mediaDevices.getUserMedia({
         video: true,
         audio: true,
       });
+
+      if (generationRef.current !== generation) {
+        stopTracks(acquiredStream);
+        throw new DOMException("Media request was cancelled", "AbortError");
+      }
 
       streamRef.current = acquiredStream;
       setStream(acquiredStream);
@@ -68,13 +61,44 @@ export function LocalMediaProvider({ children }: { children: ReactNode }) {
 
       return acquiredStream;
     } catch (err) {
-      setStatus("error");
-      setError(getErrorMessage(err));
+      if (generationRef.current === generation) {
+        setStatus("error");
+        setError(getErrorMessage(err));
+      }
+
       throw err;
     }
-  }
+  }, []);
 
-  function stop(): void {
+  const start = useCallback(async (): Promise<MediaStream> => {
+    if (streamRef.current) {
+      return streamRef.current;
+    }
+
+    if (startPromiseRef.current) {
+      return startPromiseRef.current;
+    }
+
+    setStatus("requesting");
+    setError(null);
+
+    const generation = generationRef.current;
+    const startPromise = acquireMedia(generation);
+    startPromiseRef.current = startPromise;
+
+    try {
+      return await startPromise;
+    } finally {
+      if (startPromiseRef.current === startPromise) {
+        startPromiseRef.current = null;
+      }
+    }
+  }, [acquireMedia]);
+
+  const stop = useCallback((): void => {
+    generationRef.current += 1;
+    startPromiseRef.current = null;
+
     stopTracks(streamRef.current);
     streamRef.current = null;
 
@@ -83,9 +107,9 @@ export function LocalMediaProvider({ children }: { children: ReactNode }) {
     setError(null);
     setCameraEnabledState(false);
     setMicEnabledState(false);
-  }
+  }, []);
 
-  function setCameraEnabled(enabled: boolean): void {
+  const setCameraEnabled = useCallback((enabled: boolean): void => {
     const tracks = streamRef.current?.getVideoTracks() ?? [];
 
     for (const track of tracks) {
@@ -93,9 +117,9 @@ export function LocalMediaProvider({ children }: { children: ReactNode }) {
     }
 
     setCameraEnabledState(enabled && tracks.length > 0);
-  }
+  }, []);
 
-  function setMicEnabled(enabled: boolean): void {
+  const setMicEnabled = useCallback((enabled: boolean): void => {
     const tracks = streamRef.current?.getAudioTracks() ?? [];
 
     for (const track of tracks) {
@@ -103,11 +127,11 @@ export function LocalMediaProvider({ children }: { children: ReactNode }) {
     }
 
     setMicEnabledState(enabled && tracks.length > 0);
-  }
+  }, []);
 
-  function clearError(): void {
+  const clearError = useCallback((): void => {
     setError(null);
-  }
+  }, []);
 
   return (
     <LocalMediaContext.Provider

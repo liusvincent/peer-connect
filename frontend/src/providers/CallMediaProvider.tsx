@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import type {
   ClientRequest,
@@ -30,8 +36,13 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
   const [connectionState, setConnectionState] =
     useState<RTCPeerConnectionState | null>(null);
 
-  const transport = useWebTransport();
-  const localMedia = useLocalMedia();
+  const {
+    iceServers,
+    request: requestTransport,
+    sendEvent: sendTransportEvent,
+    listen: listenToTransport,
+  } = useWebTransport();
+  const { start: startLocalMedia } = useLocalMedia();
 
   const sessionRef = useRef<WebRTCSession | null>(null);
   const startPromiseRef = useRef<Promise<WebRTCSession> | null>(null);
@@ -43,200 +54,9 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
     new Map(),
   );
 
-  useEffect(() => {
-    const subscriptionsByMid = subscriptionsByMidRef.current;
-    const receiverTracksByMid = receiverTracksByMidRef.current;
-
-    return () => {
-      sessionRef.current?.close();
-      sessionRef.current = null;
-      subscriptionsByMid.clear();
-      receiverTracksByMid.clear();
-    };
-  }, []);
-
-  useEffect(() => {
-    return transport.listen(handleWebRTCOfferNeeded);
-  }, [transport]);
-
   const negotiationRef = useRef<Promise<void>>(Promise.resolve());
 
-  function handleWebRTCOfferNeeded(event: ServerEvent): void {
-    if (event.type !== "webrtc-offer-needed") return;
-
-    negotiationRef.current = negotiationRef.current
-      .then(() => renegotiate(event))
-      .catch((err) => {
-        console.error("WebRTC renegotiation failed", err);
-      });
-  }
-
-  async function start(): Promise<WebRTCSession> {
-    if (sessionRef.current) {
-      return sessionRef.current;
-    }
-
-    if (startPromiseRef.current) {
-      return startPromiseRef.current;
-    }
-
-    setStatus("connecting");
-    setError(null);
-
-    const startPromise = startSession();
-
-    startPromiseRef.current = startPromise;
-
-    try {
-      return await startPromise;
-    } finally {
-      if (startPromiseRef.current === startPromise) {
-        startPromiseRef.current = null;
-      }
-    }
-  }
-
-  async function startSession(): Promise<WebRTCSession> {
-    const session = createWebRTCSession({
-      iceServers: transport.iceServers,
-      onRemoteTrack(media) {
-        handleRemoteTrack(media);
-      },
-      onConnectionStateChange(state) {
-        handleConnectionStateChange(state);
-      },
-      onIceCandidateError(error) {
-        console.error("Failed to signal ICE candidate", error);
-        endFailedSession(session);
-      },
-    });
-
-    sessionRef.current = session;
-
-    try {
-      const localStream = localMedia.stream ?? (await localMedia.start());
-
-      session.addLocalStream(localStream);
-
-      const offerSdp = await session.createOffer();
-
-      const message = {
-        request_id: crypto.randomUUID(),
-        type: "webrtc-offer",
-        sdp: offerSdp,
-      } satisfies ClientRequest;
-
-      const answer = await transport.request(message);
-
-      session.startIceCandidateSignaling((candidate) =>
-        transport.sendEvent({
-          type: "webrtc-ice-candidate",
-          event_id: crypto.randomUUID(),
-          candidate,
-        }),
-      );
-
-      subscriptionsByMidRef.current = createSubscriptionMap(answer.media_info);
-
-      await session.applyAnswer(answer.sdp);
-
-      await transport.sendEvent({
-        type: "webrtc-ready",
-        event_id: crypto.randomUUID(),
-      });
-
-      return session;
-    } catch (err) {
-      if (sessionRef.current === session) {
-        stop();
-      } else {
-        session.close();
-      }
-      throw err;
-    }
-  }
-
-  function stop(): void {
-    const session = sessionRef.current;
-    if (sessionRef.current === session) {
-      sessionRef.current = null;
-      subscriptionsByMidRef.current.clear();
-      receiverTracksByMidRef.current.clear();
-      startPromiseRef.current = null;
-
-      setStatus("idle");
-      setConnectionState(null);
-      setRemoteMedia([]);
-    }
-
-    session?.close();
-  }
-
-  function handleRemoteTrack(media: RemoteTrackInfo): void {
-    if (!media.mid) return;
-
-    const mid = media.mid;
-    const track = media.track;
-    const previousTrack = receiverTracksByMidRef.current.get(mid);
-    const subscription = subscriptionsByMidRef.current.get(mid);
-
-    if (previousTrack && previousTrack !== track && subscription) {
-      removeRemoteTrack(subscription.participantId, previousTrack);
-    }
-
-    receiverTracksByMidRef.current.set(mid, track);
-
-    track.addEventListener(
-      "ended",
-      () => {
-        if (receiverTracksByMidRef.current.get(mid) !== track) {
-          return;
-        }
-
-        receiverTracksByMidRef.current.delete(mid);
-        const current = subscriptionsByMidRef.current.get(mid);
-
-        if (current) {
-          removeRemoteTrack(current.participantId, track);
-        }
-      },
-      { once: true },
-    );
-
-    if (subscription) {
-      setRemoteMedia((current) =>
-        addTrackToParticipant(current, subscription.participantId, track),
-      );
-    }
-  }
-
-  function addTrackToParticipant(
-    current: RemoteParticipantMedia[],
-    participantId: string,
-    track: MediaStreamTrack,
-  ): RemoteParticipantMedia[] {
-    const existing = current.find(
-      (participant) => participant.participantId === participantId,
-    );
-
-    if (!existing) {
-      return [
-        ...current,
-        {
-          participantId,
-          stream: new MediaStream([track]),
-        },
-      ];
-    }
-
-    if (!existing.stream.getTrackById(track.id)) {
-      existing.stream.addTrack(track);
-    }
-
-    return [...current];
-  }
-
-  function removeRemoteTrack(
+  const removeRemoteTrack = useCallback(function removeRemoteTrack(
     participantId: string,
     track: MediaStreamTrack,
   ): void {
@@ -255,78 +75,207 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
         return [{ ...participant }];
       }),
     );
-  }
+  }, []);
 
-  function handleConnectionStateChange(state: RTCPeerConnectionState): void {
-    if (!sessionRef.current) {
-      return;
-    }
-
-    setConnectionState(state);
-
-    if (state === "connected") {
-      setStatus("connected");
-      return;
-    }
-
-    if (state === "failed") {
-      endFailedSession(sessionRef.current);
-      return;
-    }
-
-    if (state === "closed") {
-      resetSession(sessionRef.current);
-    }
-  }
-
-  function endFailedSession(session: WebRTCSession | null): void {
-    if (!session || sessionRef.current !== session) {
+  const closeSession = useCallback(function closeSession(
+    session: WebRTCSession,
+    errorMessage?: string,
+  ): void {
+    if (sessionRef.current !== session) {
+      session.close();
       return;
     }
 
     sessionRef.current = null;
+    startPromiseRef.current = null;
     subscriptionsByMidRef.current.clear();
     receiverTracksByMidRef.current.clear();
+
     session.close();
 
-    setStatus("error");
-    setRemoteMedia([]);
-    setError("The call connection failed.");
-  }
-
-  function resetSession(session: WebRTCSession | null): void {
-    if (!session || sessionRef.current !== session) {
-      return;
-    }
-
-    sessionRef.current = null;
-    subscriptionsByMidRef.current.clear();
-    receiverTracksByMidRef.current.clear();
-
-    setStatus("idle");
     setConnectionState(null);
     setRemoteMedia([]);
-  }
 
-  function clearError(): void {
-    setError(null);
-
-    if (status === "error") {
+    if (errorMessage) {
+      setStatus("error");
+      setError(errorMessage);
+    } else {
       setStatus("idle");
     }
-  }
+  }, []);
 
-  async function renegotiate(event: WebRTCOfferNeeded): Promise<void> {
+  const handleRemoteTrack = useCallback(function handleRemoteTrack(
+    session: WebRTCSession,
+    media: RemoteTrackInfo,
+  ): void {
+    if (sessionRef.current !== session || !media.mid) return;
+
+    const mid = media.mid;
+    const track = media.track;
+    const previousTrack = receiverTracksByMidRef.current.get(mid);
+    const subscription = subscriptionsByMidRef.current.get(mid);
+
+    if (previousTrack && previousTrack !== track && subscription) {
+      removeRemoteTrack(subscription.participantId, previousTrack);
+    }
+
+    receiverTracksByMidRef.current.set(mid, track);
+
+    track.addEventListener(
+      "ended",
+      () => {
+        if (
+          sessionRef.current !== session ||
+          receiverTracksByMidRef.current.get(mid) !== track
+        ) {
+          return;
+        }
+
+        receiverTracksByMidRef.current.delete(mid);
+        const current = subscriptionsByMidRef.current.get(mid);
+
+        if (current) {
+          removeRemoteTrack(current.participantId, track);
+        }
+      },
+      { once: true },
+    );
+
+    if (subscription) {
+      setRemoteMedia((current) =>
+        addTrackToParticipant(current, subscription.participantId, track),
+      );
+    }
+  }, [removeRemoteTrack]);
+
+  const startSession = useCallback(async (): Promise<WebRTCSession> => {
+    const session = createWebRTCSession({
+      iceServers,
+      onRemoteTrack(media) {
+        handleRemoteTrack(session, media);
+      },
+      onConnectionStateChange(state) {
+        if (sessionRef.current !== session) return;
+
+        setConnectionState(state);
+
+        if (state === "connected") {
+          setStatus("connected");
+        } else if (state === "failed") {
+          closeSession(session, "The call connection failed.");
+        } else if (state === "closed") {
+          closeSession(session);
+        }
+      },
+      onIceCandidateError(error) {
+        console.error("Failed to signal ICE candidate", error);
+        closeSession(session, "The call connection failed.");
+      },
+    });
+
+    sessionRef.current = session;
+
+    function requireCurrentSession(): void {
+      if (sessionRef.current !== session) {
+        throw new Error("WebRTC session is no longer active");
+      }
+    }
+
+    try {
+      const localStream = await startLocalMedia();
+      requireCurrentSession();
+
+      session.addLocalStream(localStream);
+
+      const offerSdp = await session.createOffer();
+      requireCurrentSession();
+
+      const message = {
+        request_id: crypto.randomUUID(),
+        type: "webrtc-offer",
+        sdp: offerSdp,
+      } satisfies ClientRequest;
+
+      const answer = await requestTransport(message);
+      requireCurrentSession();
+
+      session.startIceCandidateSignaling((candidate) =>
+        sendTransportEvent({
+          type: "webrtc-ice-candidate",
+          event_id: crypto.randomUUID(),
+          candidate,
+        }),
+      );
+
+      subscriptionsByMidRef.current = createSubscriptionMap(answer.media_info);
+
+      await session.applyAnswer(answer.sdp);
+      requireCurrentSession();
+
+      await sendTransportEvent({
+        type: "webrtc-ready",
+        event_id: crypto.randomUUID(),
+      });
+      requireCurrentSession();
+
+      return session;
+    } catch (err) {
+      closeSession(session);
+      throw err;
+    }
+  }, [
+    closeSession,
+    handleRemoteTrack,
+    iceServers,
+    requestTransport,
+    sendTransportEvent,
+    startLocalMedia,
+  ]);
+
+  const start = useCallback(async (): Promise<WebRTCSession> => {
+    if (startPromiseRef.current) {
+      return startPromiseRef.current;
+    }
+
+    if (sessionRef.current) {
+      return sessionRef.current;
+    }
+
+    setStatus("connecting");
+    setError(null);
+
+    const startPromise = startSession();
+    startPromiseRef.current = startPromise;
+
+    try {
+      return await startPromise;
+    } finally {
+      if (startPromiseRef.current === startPromise) {
+        startPromiseRef.current = null;
+      }
+    }
+  }, [startSession]);
+
+  const stop = useCallback((): void => {
     const session = sessionRef.current;
 
-    if (!session) {
-      return;
+    if (session) {
+      closeSession(session);
     }
+  }, [closeSession]);
+
+  const renegotiate = useCallback(async (
+    session: WebRTCSession,
+    event: WebRTCOfferNeeded,
+  ): Promise<void> => {
+    if (sessionRef.current !== session) return;
 
     try {
       session.handleReceivingTransceivers(event.media_hint);
 
       const offerSdp = await session.createOffer();
+
+      if (sessionRef.current !== session) return;
 
       const message = {
         request_id: event.event_id,
@@ -334,7 +283,9 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
         sdp: offerSdp,
       } satisfies ClientRequest;
 
-      const answer = await transport.request(message);
+      const answer = await requestTransport(message);
+
+      if (sessionRef.current !== session) return;
 
       const previousSubscriptions = subscriptionsByMidRef.current;
       const nextSubscriptions = createSubscriptionMap(answer.media_info);
@@ -352,6 +303,8 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
 
       await session.applyAnswer(answer.sdp);
 
+      if (sessionRef.current !== session) return;
+
       for (const [mid, next] of nextSubscriptions) {
         const previous = previousSubscriptions.get(mid);
         const track = receiverTracksByMidRef.current.get(mid);
@@ -363,40 +316,46 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
         }
       }
     } catch (err) {
-      stop();
+      closeSession(session);
       throw err;
     }
-  }
+  }, [closeSession, removeRemoteTrack, requestTransport]);
 
-  function createSubscriptionMap(
-    media: MediaInfo[],
-  ): Map<string, RemoteSubscription> {
-    return new Map(
-      media.map((item) => [
-        item.mid,
-        {
-          participantId: item.participant_id,
-          trackId: item.track_id,
-          kind: item.kind,
-        },
-      ]),
-    );
-  }
+  const handleWebRTCOfferNeeded = useCallback((event: ServerEvent): void => {
+    if (event.type !== "webrtc-offer-needed") return;
 
-  function sameSubscription(
-    left: RemoteSubscription | undefined,
-    right: RemoteSubscription | undefined,
-  ): boolean {
-    if (!left || !right) {
-      return left === right;
-    }
+    const session = sessionRef.current;
+    if (!session) return;
 
-    return (
-      left.participantId === right.participantId &&
-      left.trackId === right.trackId &&
-      left.kind === right.kind
-    );
-  }
+    negotiationRef.current = negotiationRef.current
+      .then(() => renegotiate(session, event))
+      .catch((err) => {
+        console.error("WebRTC renegotiation failed", err);
+      });
+  }, [renegotiate]);
+
+  const clearError = useCallback((): void => {
+    setError(null);
+    setStatus((current) => (current === "error" ? "idle" : current));
+  }, []);
+
+  useEffect(() => {
+    return listenToTransport(handleWebRTCOfferNeeded);
+  }, [handleWebRTCOfferNeeded, listenToTransport]);
+
+  useEffect(() => {
+    const receiverTracks = receiverTracksByMidRef.current;
+
+    return () => {
+      const session = sessionRef.current;
+
+      sessionRef.current = null;
+      startPromiseRef.current = null;
+      subscriptionsByMidRef.current.clear();
+      receiverTracks.clear();
+      session?.close();
+    };
+  }, []);
 
   return (
     <CallMediaContext.Provider
@@ -412,5 +371,61 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
     >
       {children}
     </CallMediaContext.Provider>
+  );
+}
+
+function addTrackToParticipant(
+  current: RemoteParticipantMedia[],
+  participantId: string,
+  track: MediaStreamTrack,
+): RemoteParticipantMedia[] {
+  const existing = current.find(
+    (participant) => participant.participantId === participantId,
+  );
+
+  if (!existing) {
+    return [
+      ...current,
+      {
+        participantId,
+        stream: new MediaStream([track]),
+      },
+    ];
+  }
+
+  if (!existing.stream.getTrackById(track.id)) {
+    existing.stream.addTrack(track);
+  }
+
+  return [...current];
+}
+
+function createSubscriptionMap(
+  media: MediaInfo[],
+): Map<string, RemoteSubscription> {
+  return new Map(
+    media.map((item) => [
+      item.mid,
+      {
+        participantId: item.participant_id,
+        trackId: item.track_id,
+        kind: item.kind,
+      },
+    ]),
+  );
+}
+
+function sameSubscription(
+  left: RemoteSubscription | undefined,
+  right: RemoteSubscription | undefined,
+): boolean {
+  if (!left || !right) {
+    return left === right;
+  }
+
+  return (
+    left.participantId === right.participantId &&
+    left.trackId === right.trackId &&
+    left.kind === right.kind
   );
 }

@@ -17,6 +17,7 @@ export default function Lobby() {
   const { roomId } = useParams();
   const { joinRoom } = useRoom();
   const localMedia = useLocalMedia();
+  const { start: startLocalMedia } = localMedia;
 
   const targetRoomId = roomId ?? "";
   const state = location.state as { userName?: unknown } | null;
@@ -26,8 +27,8 @@ export default function Lobby() {
   const [lobbyError, setLobbyError] = useState<string | null>(null);
 
   useEffect(() => {
-    void localMedia.start().catch(() => {});
-  }, []);
+    void startLocalMedia().catch(() => {});
+  }, [startLocalMedia]);
 
   if (!targetRoomId || !userName) {
     return <Navigate to="/" replace />;
