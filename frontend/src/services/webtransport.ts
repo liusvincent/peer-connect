@@ -106,12 +106,16 @@ async function listenForMessage(
 
         if (!rawMessage.trim()) continue;
 
+        let message: ServerMessage;
+
         try {
-          const message = JSON.parse(rawMessage) as ServerMessage;
-          await handleMessage(message);
+          message = JSON.parse(rawMessage) as ServerMessage;
         } catch (err) {
           console.error("Invalid Server Message", err);
+          continue;
         }
+
+        handleMessage(message);
       }
     }
   } catch (err) {
@@ -123,9 +127,7 @@ async function listenForMessage(
   }
 }
 
-async function handleMessage(
-  message: ServerMessage,
-): Promise<void> {
+function handleMessage(message: ServerMessage): void {
   if (message.type === "message-error") {
     console.error(message.message);
     return;
@@ -137,8 +139,7 @@ async function handleMessage(
   }
 
   if ("event_id" in message) {
-    await handleEvent(message);
-    return;
+    dispatchEvent(message);
   }
 }
 
@@ -158,18 +159,24 @@ export function listenToServerEvent(
   };
 }
 
-async function handleEvent(
-  event: ServerEvent,
-): Promise<void> {
-   if (event.type === "event-error") {
+function dispatchEvent(event: ServerEvent): void {
+  if (event.type === "event-error") {
     console.error(
       `Server failed to process event ${event.event_id}: ${event.message}`,
     );
     return;
   }
 
-  for (const listener of serverEventListeners) {
-    await listener(event);
+  for (const listener of [...serverEventListeners]) {
+    try {
+      const task = listener(event);
+
+      void Promise.resolve(task).catch((error: unknown) => {
+        console.error(`Server event listener failed for ${event.type}`, error);
+      });
+    } catch (error) {
+      console.error(`Server event listener failed for ${event.type}`, error);
+    }
   }
 }
 
