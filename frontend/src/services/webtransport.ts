@@ -213,7 +213,7 @@ export async function sendWebTransportRequest<T extends ClientRequest>(
 
 async function waitForResponse(
   requestId: string,
-  timeoutMs: number = 10_000,
+  timeoutMs: number = 30_000,
 ): Promise<ServerResponse> {
   if (pendingRequests.has(requestId)) {
     return Promise.reject(new Error(`Duplicate request ID: ${requestId}`));
