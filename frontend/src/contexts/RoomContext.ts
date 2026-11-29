@@ -1,8 +1,16 @@
 import { createContext } from "react";
-import type { Room } from "../types/models"
+import type { Room } from "../types/models";
+
+export type RoomStatus =
+  | "idle"
+  | "creating"
+  | "joining"
+  | "joined"
+  | "leaving";
 
 type RoomContextValue = {
   room: Room | null;
+  status: RoomStatus;
 
   createRoom: (userName: string) => Promise<Room>;
   joinRoom: (roomId: string, userName: string) => Promise<Room>;

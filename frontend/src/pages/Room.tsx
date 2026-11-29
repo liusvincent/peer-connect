@@ -12,7 +12,7 @@ import CallControl from "../components/CallControl"
 export default function Room() {
   const navigate = useNavigate();
   const transport = useWebTransport();
-  const { room, leaveRoom } = useRoom();
+  const { room, leaveRoom, status: roomStatus } = useRoom();
   const localMedia = useLocalMedia();
   const callMedia = useCallMedia();
   const roomId = room?.id;
@@ -46,8 +46,13 @@ export default function Room() {
   }
 
   async function handleLeaveRoom(): Promise<void> {
-    navigate(`/`, { replace: true });
-    await leaveRoom();
+    try {
+      await leaveRoom();
+    } catch (err) {
+      console.error("Could not leave the room cleanly", err);
+    } finally {
+      navigate(`/`, { replace: true });
+    }
   }
 
   return (
@@ -77,6 +82,7 @@ export default function Room() {
           onCamera={handleCamera}
           onMic={handleMic}
           onEnd={handleLeaveRoom}
+          endDisabled={roomStatus === "leaving"}
         />
       </div>
     </main>

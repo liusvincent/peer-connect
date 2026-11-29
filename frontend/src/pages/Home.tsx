@@ -5,7 +5,7 @@ import { useRoom } from "../hooks/useRoom";
 
 export default function Home() {
   const navigate = useNavigate();
-  const { createRoom } = useRoom();
+  const { createRoom, status: roomStatus } = useRoom();
 
   const [error, setError] = useState<string | null>(null);
 
@@ -31,7 +31,11 @@ export default function Home() {
 
   return (
     <main className="flex min-h-screen justify-center p-6">
-      <JoinRoomForm onJoin={handleJoin} onCreate={handleCreate} />
+      <JoinRoomForm
+        onJoin={handleJoin}
+        onCreate={handleCreate}
+        roomStatus={roomStatus}
+      />
       
       {error && (
         <div className="fixed bottom-12 left-4 max-w-sm bg-gray-900 px-4 py-3 text-sm text-white shadow-lg">

@@ -1,18 +1,41 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useWebTransport } from "../hooks/useWebTransport";
-import { RoomContext } from "../contexts/RoomContext";
+import {
+  RoomContext,
+  type RoomStatus,
+} from "../contexts/RoomContext";
 
 import type { Room } from "../types/models";
 import type { ClientRequest, ServerEvent } from "../protocols";
+
+type RoomEntryKind = "creating" | "joining";
+
+type PendingRoomOperation =
+  | {
+      kind: RoomEntryKind;
+      operationKey: string;
+      promise: Promise<Room>;
+    }
+  | {
+      kind: "leaving";
+      promise: Promise<void>;
+    };
 
 export function RoomProvider({ children }: { children: ReactNode }) {
   const transport = useWebTransport();
   const { listen: listenToTransport } = transport;
 
   const [room, setRoom] = useState<Room | null>(null);
+  const [status, setStatus] = useState<RoomStatus>("idle");
+  // Enforces single-flight behavior before a status update can re-render the UI.
+  const pendingOperationRef = useRef<PendingRoomOperation | null>(null);
 
   const activeRoom = transport.status === "disconnected" ? null : room;
+  const activeStatus =
+    transport.status === "disconnected" && status === "joined"
+      ? "idle"
+      : status;
 
   useEffect(() => {
     return listenToTransport((event: ServerEvent) => {
@@ -22,75 +45,148 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     });
   }, [listenToTransport]);
 
-  function ensureDisconnected(): void {
+  function startRoomEntry(
+    kind: RoomEntryKind,
+    operationKey: string,
+    operation: () => Promise<Room>,
+  ): Promise<Room> {
+    const pending = pendingOperationRef.current;
+
+    if (
+      pending &&
+      pending.kind !== "leaving" &&
+      pending.kind === kind &&
+      pending.operationKey === operationKey
+    ) {
+      return pending.promise;
+    }
+
+    if (pending) {
+      return Promise.reject(
+        new Error(`Cannot start ${kind} while ${pending.kind}`),
+      );
+    }
+
     if (transport.status !== "disconnected") {
-      throw new Error("You are already in a room session");
+      return Promise.reject(new Error("You are already in a room session"));
     }
+
+    setStatus(kind);
+
+    const promise = operation()
+      .then((joinedRoom) => {
+        if (pendingOperationRef.current?.promise === promise) {
+          setRoom(joinedRoom);
+          setStatus("joined");
+        }
+
+        return joinedRoom;
+      })
+      .catch((error: unknown) => {
+        if (pendingOperationRef.current?.promise === promise) {
+          setStatus("idle");
+        }
+
+        throw error;
+      })
+      .finally(() => {
+        if (pendingOperationRef.current?.promise === promise) {
+          pendingOperationRef.current = null;
+        }
+      });
+
+    pendingOperationRef.current = { kind, operationKey, promise };
+    return promise;
   }
 
-  async function createRoom(userName: string): Promise<Room> {
-    ensureDisconnected();
+  function createRoom(userName: string): Promise<Room> {
+    return startRoomEntry("creating", JSON.stringify([userName]), async () => {
+      await transport.connect(userName);
 
-    await transport.connect(userName);
+      const message = {
+        request_id: crypto.randomUUID(),
+        type: "create-room",
+      } satisfies ClientRequest;
 
-    const message = {
-      request_id: crypto.randomUUID(),
-      type: "create-room",
-    } satisfies ClientRequest;
-
-    try {
-      const response = await transport.request(message);
-
-      setRoom(response.room);
-      return response.room;
-    } catch (err) {
-      await transport.disconnect();
-      throw err;
-    }
+      try {
+        const response = await transport.request(message);
+        return response.room;
+      } catch (err) {
+        await transport.disconnect();
+        throw err;
+      }
+    });
   }
 
-  async function joinRoom(roomId: string, userName: string): Promise<Room> {
-    ensureDisconnected();
+  function joinRoom(roomId: string, userName: string): Promise<Room> {
+    const operationKey = JSON.stringify([roomId, userName]);
 
-    await transport.connect(userName);
+    return startRoomEntry("joining", operationKey, async () => {
+      await transport.connect(userName);
 
-    const message = {
-      request_id: crypto.randomUUID(),
-      type: "join-room",
-      room_id: roomId,
-    } satisfies ClientRequest;
+      const message = {
+        request_id: crypto.randomUUID(),
+        type: "join-room",
+        room_id: roomId,
+      } satisfies ClientRequest;
 
-    try {
-      const response = await transport.request(message);
-
-      setRoom(response.room);
-      return response.room;
-    } catch (err) {
-      await transport.disconnect();
-      throw err;
-    }
+      try {
+        const response = await transport.request(message);
+        return response.room;
+      } catch (err) {
+        await transport.disconnect();
+        throw err;
+      }
+    });
   }
 
-  async function leaveRoom() {
+  function leaveRoom(): Promise<void> {
+    const pending = pendingOperationRef.current;
+
+    if (pending?.kind === "leaving") {
+      return pending.promise;
+    }
+
+    if (pending) {
+      return Promise.reject(
+        new Error(`Cannot leave while ${pending.kind}`),
+      );
+    }
+
     if (!room) {
-      throw new Error("Not currently in a room");
+      return Promise.reject(new Error("Not currently in a room"));
     }
 
-    const message = {
-      request_id: crypto.randomUUID(),
-      type: "leave-room",
-    } satisfies ClientRequest;
+    setStatus("leaving");
 
-    await transport.request(message);
+    const promise = (async () => {
+      const message = {
+        request_id: crypto.randomUUID(),
+        type: "leave-room",
+      } satisfies ClientRequest;
 
-    setRoom(null);
-    await transport.disconnect();
+      try {
+        await transport.request(message);
+      } finally {
+        setRoom(null);
+        await transport.disconnect();
+      }
+    })().finally(() => {
+      if (pendingOperationRef.current?.promise === promise) {
+        pendingOperationRef.current = null;
+        setStatus("idle");
+      }
+    });
+
+    pendingOperationRef.current = { kind: "leaving", promise };
+    return promise;
   }
 
   return (
     <RoomContext.Provider
       value={{
         room: activeRoom,
+        status: activeStatus,
         createRoom,
         joinRoom,
         leaveRoom,

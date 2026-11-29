@@ -17,7 +17,7 @@ export default function VideoPreview() {
       {stream && (
         <VideoPlayer
           stream={stream}
-          muted={micEnabled}
+          muted
           className={cameraEnabled ? "" : "invisible"}
         />
       )}

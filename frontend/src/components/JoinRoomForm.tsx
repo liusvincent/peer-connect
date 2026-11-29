@@ -1,16 +1,23 @@
 import { useState } from "react";
+import type { RoomStatus } from "../contexts/RoomContext";
 
 type JoinRoomFormProps = {
   onJoin: (roomCode: string, userName: string) => Promise<void>;
   onCreate: (userName: string) => Promise<void>;
+  roomStatus: RoomStatus;
 };
 
-export default function JoinRoomForm({ onJoin, onCreate }: JoinRoomFormProps) {
+export default function JoinRoomForm({
+  onJoin,
+  onCreate,
+  roomStatus,
+}: JoinRoomFormProps) {
   const [roomCode, setRoomCode] = useState("");
   const [userName, setUserName] = useState("");
 
   const validName = userName.trim() !== "";
   const validRoomCode = roomCode.trim() !== "";
+  const roomBusy = roomStatus !== "idle";
 
   return (
     <section>
@@ -32,28 +39,30 @@ export default function JoinRoomForm({ onJoin, onCreate }: JoinRoomFormProps) {
             />
 
             <button
+              type="button"
               className="
                 bg-blue-600 text-white rounded-full px-6 py-3 outline-none
                 disabled:bg-gray-300
                 disabled:text-gray-600
               "
               onClick={() => onJoin(roomCode.trim(), userName.trim())}
-              disabled={!validRoomCode || !validName}
+              disabled={!validRoomCode || !validName || roomBusy}
             >
               Join
             </button>
           </div>
 
           <button
+            type="button"
             className="
               bg-green-100 text-black rounded-full px-6 py-3 outline-none
               disabled:bg-gray-300
               disabled:text-gray-600
             "
             onClick={() => onCreate(userName.trim())}
-            disabled={!validName}
+            disabled={!validName || roomBusy}
           >
-            New
+            {roomStatus === "creating" ? "Creating..." : "New"}
           </button>
         </div>
       </div>

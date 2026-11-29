@@ -15,7 +15,7 @@ export default function Lobby() {
   const navigate = useNavigate();
   const location = useLocation();
   const { roomId } = useParams();
-  const { joinRoom } = useRoom();
+  const { joinRoom, status: roomStatus } = useRoom();
   const localMedia = useLocalMedia();
   const { start: startLocalMedia } = localMedia;
 
@@ -46,6 +46,7 @@ export default function Lobby() {
   }
 
   const displayedError = lobbyError ?? localMedia.error;
+  const canJoin = localMedia.status === "ready" && roomStatus === "idle";
 
   function closeErrorDialog(): void {
     setLobbyError(null);
@@ -63,17 +64,19 @@ export default function Lobby() {
           Ready to Join?
         </h2>
         <button
-          className="bg-blue-600 w-25 text-white rounded-full px-6 py-3 outline-none"
+          type="button"
+          className="bg-blue-600 w-25 text-white rounded-full px-6 py-3 outline-none disabled:bg-gray-400"
           onClick={handleJoinRoom}
+          disabled={!canJoin}
         >
-          Join
+          {roomStatus === "joining" ? "Joining..." : "Join"}
         </button>
       </div>
 
       {displayedError && (
         <div className="fixed bottom-12 left-4 max-w-sm bg-gray-900 px-4 py-3 text-sm text-white shadow-lg">
           <div className="flex items-center gap-4">
-            <p>{lobbyError}</p>
+            <p>{displayedError}</p>
 
             <button
               onClick={() => closeErrorDialog()}

@@ -12,6 +12,7 @@ type CallControlProps = {
   onCamera: () => void;
   onMic: () => void;
   onEnd: () => void;
+  endDisabled?: boolean;
 };
 
 export default function CallControl({
@@ -20,6 +21,7 @@ export default function CallControl({
   onCamera,
   onMic,
   onEnd,
+  endDisabled = false,
 }: CallControlProps) {
   return (
     <div className="flex justify-center gap-7">
@@ -50,7 +52,8 @@ export default function CallControl({
       <button 
         type="button" 
         onClick={onEnd}
-        className="grid h-11 w-11 place-content-center rounded-full transition bg-red-600"
+        disabled={endDisabled}
+        className="grid h-11 w-11 place-content-center rounded-full transition bg-red-600 disabled:opacity-50"
       >
         <PhoneOff />
       </button>
