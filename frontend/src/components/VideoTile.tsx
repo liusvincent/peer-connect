@@ -8,7 +8,6 @@ type VideoTileProps = {
   cameraEnabled: boolean;
   micEnabled: boolean;
   muted?: boolean;
-  mirrored?: boolean;
 };
 
 export default function VideoTile({
@@ -17,7 +16,6 @@ export default function VideoTile({
   cameraEnabled,
   micEnabled,
   muted = false,
-  mirrored = false,
 }: VideoTileProps) {
   const initial = name.trim().charAt(0).toUpperCase() || "?";
   const showVideo = stream !== null && cameraEnabled;
@@ -28,7 +26,6 @@ export default function VideoTile({
         <VideoPlayer
           stream={stream}
           muted={muted}
-          mirrored={mirrored}
           className={showVideo ? "" : "invisible"}
         />
       )}

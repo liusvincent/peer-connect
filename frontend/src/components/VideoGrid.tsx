@@ -28,7 +28,6 @@ export default function VideoGrid() {
         cameraEnabled={localMedia.cameraEnabled}
         micEnabled={localMedia.micEnabled}
         muted
-        mirrored
       />
 
       {remoteParticipants.map((participant) => {
