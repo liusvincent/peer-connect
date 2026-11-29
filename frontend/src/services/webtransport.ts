@@ -13,24 +13,30 @@ import type {
   ResponseFor,
 } from "../protocols";
 
-// For certs purposes /////////////////////////////////////////////////////
-const HEXFINGERPRINT =
-  "046D80AB15021666C11D634F2C8DE82E2BCF6D774D99F95EBBCA96841F9DF621";
-  // "EE74209213E6B24FD64F0F6A04EAC3DAE5A1D4FD36413696EC4AA213D2847C10";
-
 const convertHexToBytes = (hex: string): Uint8Array =>
   Uint8Array.from({ length: hex.length / 2 }, (_, i) =>
     parseInt(hex.slice(i * 2, i * 2 + 2), 16),
   );
 
-const hash: Uint8Array = convertHexToBytes(HEXFINGERPRINT);
-//////////////////////////////////////////////////////////////////////////
-
 const WEBTRANSPORT_URL = import.meta.env.VITE_WEBTRANSPORT_URL;
+const WEBTRANSPORT_CERTIFICATE_HASH =
+  import.meta.env.VITE_WEBTRANSPORT_CERTIFICATE_HASH;
 
 if (!WEBTRANSPORT_URL) {
   throw new Error("VITE_WEBTRANSPORT_URL is not configured");
 }
+
+if (!WEBTRANSPORT_CERTIFICATE_HASH) {
+  throw new Error("VITE_WEBTRANSPORT_CERTIFICATE_HASH is not configured");
+}
+
+if (!/^[0-9a-fA-F]{64}$/.test(WEBTRANSPORT_CERTIFICATE_HASH)) {
+  throw new Error(
+    "VITE_WEBTRANSPORT_CERTIFICATE_HASH must be a 64-character SHA-256 hash",
+  );
+}
+
+const certificateHash = convertHexToBytes(WEBTRANSPORT_CERTIFICATE_HASH);
 
 let transport: WebTransport | null = null;
 let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
@@ -62,7 +68,10 @@ export async function connectWebTransport(onClose: CloseProviderHandler): Promis
 
     const currentTransport = new WebTransport(WEBTRANSPORT_URL, {
       serverCertificateHashes: [
-        { algorithm: "sha-256", value: hash.buffer as ArrayBuffer },
+        {
+          algorithm: "sha-256",
+          value: certificateHash.buffer as ArrayBuffer,
+        },
       ],
     });
     transport = currentTransport;
