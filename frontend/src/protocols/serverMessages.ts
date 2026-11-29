@@ -37,12 +37,17 @@ export type LeftRoomResponse = ServerResponseBase & {
   room_id: string;
 };
 
+export type MediaStateUpdatedResponse = ServerResponseBase & {
+  type: "media-state-updated";
+};
+
 export type ServerResponse =
   | WebRTCAnswerResponse
   | CreateUserResponse
   | RequestErrorResponse
   | JoinedRoomResponse
-  | LeftRoomResponse;
+  | LeftRoomResponse
+  | MediaStateUpdatedResponse;
 
 type ServerEventBase = {
   event_id: string;

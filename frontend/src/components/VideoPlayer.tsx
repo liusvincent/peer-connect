@@ -3,12 +3,14 @@ import { useEffect, useRef } from "react";
 type VideoPlayerProps = {
   stream: MediaStream | null;
   muted?: boolean;
+  mirrored?: boolean;
   className?: string;
 };
 
 export default function VideoPlayer({
   stream,
   muted = false,
+  mirrored = false,
   className = "",
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -30,7 +32,7 @@ export default function VideoPlayer({
       autoPlay
       playsInline
       muted={muted}
-      className={`h-full w-full object-cover -scale-x-100 ${className}`}
+      className={`h-full w-full object-cover ${mirrored ? "-scale-x-100" : ""} ${className}`}
     />
   );
 }

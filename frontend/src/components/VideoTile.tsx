@@ -1,18 +1,23 @@
 // VideoTile.tsx
 import VideoPlayer from "./VideoPlayer";
+import { MicOff } from "lucide-react";
 
 type VideoTileProps = {
   stream: MediaStream | null;
   name: string;
   cameraEnabled: boolean;
+  micEnabled: boolean;
   muted?: boolean;
+  mirrored?: boolean;
 };
 
 export default function VideoTile({
   stream,
   name,
   cameraEnabled,
+  micEnabled,
   muted = false,
+  mirrored = false,
 }: VideoTileProps) {
   const initial = name.trim().charAt(0).toUpperCase() || "?";
   const showVideo = stream !== null && cameraEnabled;
@@ -23,6 +28,7 @@ export default function VideoTile({
         <VideoPlayer
           stream={stream}
           muted={muted}
+          mirrored={mirrored}
           className={showVideo ? "" : "invisible"}
         />
       )}
@@ -36,6 +42,12 @@ export default function VideoTile({
       <span className="absolute bottom-2 left-2 rounded-md px-2 py-1 text-sm text-white">
         {name}
       </span>
+
+      {!micEnabled && (
+        <span className="absolute bottom-2 right-2 rounded-full bg-gray-800 p-2 text-white">
+          <MicOff size={16} aria-label="Microphone off" />
+        </span>
+      )}
     </article>
   );
 }

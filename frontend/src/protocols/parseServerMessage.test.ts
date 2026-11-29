@@ -8,6 +8,7 @@ describe("parseServerMessage", () => {
     ["create-room", "joined-room"],
     ["join-room", "joined-room"],
     ["leave-room", "left-room"],
+    ["update-media-state", "media-state-updated"],
     ["webrtc-offer", "webrtc-answer"],
   ] as const)("maps %s to %s", (requestType, responseType) => {
     const response = { request_id: "request-1", type: responseType };

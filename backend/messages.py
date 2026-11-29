@@ -11,6 +11,8 @@ class ParticipantInfo(BaseModel):
 
     id: str
     name: str
+    camera_enabled: bool
+    microphone_enabled: bool
 
 
 class RoomInfo(BaseModel):
@@ -70,12 +72,19 @@ class LeaveRoomRequest(ClientRequestBase):
     type: Literal["leave-room"]
 
 
+class UpdateMediaStateRequest(ClientRequestBase):
+    type: Literal["update-media-state"]
+    camera_enabled: bool
+    microphone_enabled: bool
+
+
 ClientRequest = Annotated[
     WebRTCOfferRequest
     | CreateUserRequest
     | CreateRoomRequest
     | JoinRoomRequest
-    | LeaveRoomRequest,
+    | LeaveRoomRequest
+    | UpdateMediaStateRequest,
     Field(discriminator="type"),
 ]
 
@@ -144,12 +153,17 @@ class LeftRoomResponse(ServerResponseBase):
     room_id: str
 
 
+class MediaStateUpdatedResponse(ServerResponseBase):
+    type: Literal["media-state-updated"] = "media-state-updated"
+
+
 ServerResponse = Annotated[
     WebRTCAnswerResponse
     | CreateUserResponse
     | RequestErrorResponse
     | JoinedRoomResponse
-    | LeftRoomResponse,
+    | LeftRoomResponse
+    | MediaStateUpdatedResponse,
     Field(discriminator="type"),
 ]
 

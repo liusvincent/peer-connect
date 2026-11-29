@@ -216,6 +216,24 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     return promise;
   }, [disconnectTransport, requestTransport, room]);
 
+  const updateMediaState = useCallback(async (
+    cameraEnabled: boolean,
+    microphoneEnabled: boolean,
+  ): Promise<void> => {
+    if (status !== "joined") {
+      throw new Error("Not currently in a room");
+    }
+
+    const message = {
+      request_id: crypto.randomUUID(),
+      type: "update-media-state",
+      camera_enabled: cameraEnabled,
+      microphone_enabled: microphoneEnabled,
+    } satisfies ClientRequest;
+
+    await requestTransport(message);
+  }, [requestTransport, status]);
+
   useEffect(() => {
     const previousLobbyId = previousLobbyIdRef.current;
     previousLobbyIdRef.current = currentLobbyId;
@@ -260,6 +278,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         createRoom,
         joinRoom,
         leaveRoom,
+        updateMediaState,
       }}
     >
       {children}

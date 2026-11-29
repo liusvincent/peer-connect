@@ -58,6 +58,27 @@ def fake_media(monkeypatch):
 
 class TestRoomState:
     @pytest.mark.asyncio
+    async def test_updates_participant_media_state_and_notifies_room(self):
+        room = Room("room-1")
+        notified_room = MagicMock()
+        participant = Participant(
+            id="user-1",
+            name="Alice",
+            on_room_updated=notified_room,
+        )
+        await room.add_participant(participant)
+
+        await room.update_media_state(
+            participant.id,
+            camera_enabled=True,
+            microphone_enabled=False,
+        )
+
+        assert participant.camera_enabled is True
+        assert participant.microphone_enabled is False
+        notified_room.assert_called_once_with(room)
+
+    @pytest.mark.asyncio
     async def test_join_is_idempotent_for_same_participant(self):
         room = Room("room-1")
         participant = Participant(id="user-1", name="Alice")

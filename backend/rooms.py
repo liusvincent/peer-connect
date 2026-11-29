@@ -20,6 +20,8 @@ class Participant:
     id: str
     name: str
     room_id: str | None = None
+    camera_enabled: bool = False
+    microphone_enabled: bool = False
 
     on_track_published: (
         Callable[[str, str, MediaStreamTrack], Awaitable[None]] | None
@@ -167,6 +169,25 @@ class Room:
             raise ApplicationError(ErrorCode.PARTICIPANT_ALREADY_JOINED)
 
     # Media state
+
+    async def update_media_state(
+        self,
+        participant_id: str,
+        *,
+        camera_enabled: bool,
+        microphone_enabled: bool,
+    ) -> None:
+        async with self.lock:
+            self._ensure_open()
+
+            participant = self.participants.get(participant_id)
+            if participant is None:
+                raise ApplicationError(ErrorCode.PARTICIPANT_NOT_FOUND)
+
+            participant.camera_enabled = camera_enabled
+            participant.microphone_enabled = microphone_enabled
+
+        await self.notify_room_updated()
 
     async def activate_participant_media(
         self,
@@ -507,6 +528,21 @@ class RoomManager:
             await room.notify_room_updated()
 
     # Media operations
+
+    async def update_media_state(
+        self,
+        participant_id: str,
+        room_id: str,
+        *,
+        camera_enabled: bool,
+        microphone_enabled: bool,
+    ) -> None:
+        room = await self._get_room(room_id)
+        await room.update_media_state(
+            participant_id,
+            camera_enabled=camera_enabled,
+            microphone_enabled=microphone_enabled,
+        )
 
     async def publish_track(
         self,

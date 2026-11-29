@@ -165,7 +165,12 @@ describe("RoomProvider", () => {
         room: {
           id: "room-1",
           participants: {
-            "participant-1": { id: "participant-1", name: "Vincent" },
+            "participant-1": {
+              id: "participant-1",
+              name: "Vincent",
+              camera_enabled: true,
+              microphone_enabled: false,
+            },
           },
         },
       });
@@ -183,5 +188,37 @@ describe("RoomProvider", () => {
       expect(transport.disconnect).toHaveBeenCalled();
     });
     expect(result.current.room.room).toBeNull();
+  });
+
+  it("sends participant media state through the room protocol", async () => {
+    transport.request.mockImplementation(async (message: { type: string }) => {
+      if (message.type === "join-room") {
+        return {
+          type: "joined-room",
+          request_id: "join-1",
+          room: { id: "room-1", participants: {} },
+        };
+      }
+      return {
+        type: "media-state-updated",
+        request_id: "media-1",
+      };
+    });
+    const { result } = renderProvider("/lobby/room-1");
+
+    await act(async () => {
+      await result.current.room.joinRoom("room-1", "Vincent");
+    });
+    await act(async () => {
+      await result.current.room.updateMediaState(true, false);
+    });
+
+    expect(transport.request).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "update-media-state",
+        camera_enabled: true,
+        microphone_enabled: false,
+      }),
+    );
   });
 });

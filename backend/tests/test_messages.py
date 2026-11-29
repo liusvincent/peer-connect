@@ -4,6 +4,7 @@ from pydantic import ValidationError
 from messages import (
     CreateUserRequest,
     JoinRoomRequest,
+    UpdateMediaStateRequest,
     WebRTCIceCandidate,
     parse_client_message,
     serialize_server_message,
@@ -67,6 +68,21 @@ def test_parse_join_room_requires_room_id():
         )
 
 
+def test_parse_media_state_update():
+    message = parse_client_message(
+        {
+            "type": "update-media-state",
+            "request_id": "request-1",
+            "camera_enabled": True,
+            "microphone_enabled": False,
+        }
+    )
+
+    assert isinstance(message, UpdateMediaStateRequest)
+    assert message.camera_enabled is True
+    assert message.microphone_enabled is False
+
+
 @pytest.mark.parametrize(
     "candidate",
     [
@@ -111,6 +127,8 @@ def test_joined_room_serialization_has_no_lobby_or_roles():
                     "user-1": {
                         "id": "user-1",
                         "name": "Alice",
+                        "camera_enabled": False,
+                        "microphone_enabled": False,
                     }
                 },
             },
@@ -126,6 +144,8 @@ def test_joined_room_serialization_has_no_lobby_or_roles():
                 "user-1": {
                     "id": "user-1",
                     "name": "Alice",
+                    "camera_enabled": False,
+                    "microphone_enabled": False,
                 }
             },
         },

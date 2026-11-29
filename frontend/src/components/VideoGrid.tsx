@@ -17,7 +17,9 @@ export default function VideoGrid() {
         stream={localMedia.stream}
         name={transport.user?.name ?? "You"}
         cameraEnabled={localMedia.cameraEnabled}
+        micEnabled={localMedia.micEnabled}
         muted
+        mirrored
       />
 
       {callMedia.remoteMedia.map(({ participantId, stream }) => {
@@ -32,7 +34,10 @@ export default function VideoGrid() {
             key={participantId}
             stream={stream}
             name={participant?.name ?? participantId}
-            cameraEnabled={hasLiveVideo}
+            cameraEnabled={Boolean(
+              participant?.camera_enabled && hasLiveVideo,
+            )}
+            micEnabled={participant?.microphone_enabled ?? false}
           />
         );
       })}

@@ -11,6 +11,7 @@ from messages import (
     WebRTCIceCandidate,
     WebRTCIceCandidateInfo,
     WebRTCOfferRequest,
+    UpdateMediaStateRequest,
     IceServerInfo,
 )
 from rooms import Participant, Room, RoomManager
@@ -361,6 +362,30 @@ class TestMediaActivation:
 
 
 class TestRoomRequests:
+    @pytest.mark.asyncio
+    async def test_updates_participant_media_state(self):
+        handler = make_meeting()
+        handler.participant = make_participant()
+        handler.state = MeetingState.MEDIA_ACTIVE
+
+        response = await handler.handle_update_media_state(
+            UpdateMediaStateRequest(
+                type="update-media-state",
+                request_id="request-1",
+                camera_enabled=True,
+                microphone_enabled=False,
+            )
+        )
+
+        handler.room_manager.update_media_state.assert_awaited_once_with(
+            participant_id="user-1",
+            room_id="room-1",
+            camera_enabled=True,
+            microphone_enabled=False,
+        )
+        assert response.type == "media-state-updated"
+        assert response.request_id == "request-1"
+
     @pytest.mark.asyncio
     async def test_create_user_transitions_to_identified(self, monkeypatch):
         handler = make_meeting()

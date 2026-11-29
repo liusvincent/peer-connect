@@ -9,6 +9,7 @@ const responseTypes = {
   "join-room": "joined-room",
   "create-room": "joined-room",
   "leave-room": "left-room",
+  "update-media-state": "media-state-updated",
 } as const satisfies Record<ClientRequest["type"], GoodServerResponse["type"]>;
 
 export type ResponseFor<T extends ClientRequest["type"]> = Extract<

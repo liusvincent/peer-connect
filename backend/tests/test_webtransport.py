@@ -19,6 +19,7 @@ from messages import (
     CreateUserResponse,
     JoinRoomRequest,
     LeaveRoomRequest,
+    UpdateMediaStateRequest,
     RequestErrorResponse,
     WebRTCOfferRequest,
     WebRTCIceCandidate,
@@ -426,6 +427,15 @@ class TestWebTransportSessionDispatch:
             (
                 LeaveRoomRequest(type="leave-room", request_id="request-1"),
                 "handle_leave_room",
+            ),
+            (
+                UpdateMediaStateRequest(
+                    type="update-media-state",
+                    request_id="request-1",
+                    camera_enabled=True,
+                    microphone_enabled=False,
+                ),
+                "handle_update_media_state",
             ),
         ],
     )

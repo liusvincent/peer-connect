@@ -15,6 +15,10 @@ type RoomContextValue = {
   createRoom: (userName: string) => Promise<Room>;
   joinRoom: (roomId: string, userName: string) => Promise<Room>;
   leaveRoom: () => Promise<void>;
+  updateMediaState: (
+    cameraEnabled: boolean,
+    microphoneEnabled: boolean,
+  ) => Promise<void>;
 };
 
 export const RoomContext = createContext<RoomContextValue | undefined>(

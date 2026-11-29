@@ -18,6 +18,7 @@ export default function VideoPreview() {
         <VideoPlayer
           stream={stream}
           muted
+          mirrored
           className={cameraEnabled ? "" : "invisible"}
         />
       )}

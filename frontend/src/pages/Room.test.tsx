@@ -18,15 +18,21 @@ const room = vi.hoisted(() => ({
   room: {
     id: "room-1",
     participants: {
-      "participant-1": { id: "participant-1", name: "Vincent" },
+      "participant-1": {
+        id: "participant-1",
+        name: "Vincent",
+        camera_enabled: false,
+        microphone_enabled: false,
+      },
     },
   },
   status: "joined",
   leaveRoom: vi.fn(),
+  updateMediaState: vi.fn(),
 }));
 
 const localMedia = vi.hoisted(() => ({
-  stream: null,
+  stream: null as MediaStream | null,
   status: "idle",
   error: null,
   cameraEnabled: false,
@@ -79,10 +85,13 @@ describe("Room", () => {
   beforeEach(() => {
     room.status = "joined";
     room.leaveRoom.mockReset().mockResolvedValue(undefined);
+    room.updateMediaState.mockReset().mockResolvedValue(undefined);
     localMedia.stream = null;
     localMedia.status = "idle";
     localMedia.cameraEnabled = false;
     localMedia.micEnabled = false;
+    localMedia.setCameraEnabled.mockReset();
+    localMedia.setMicEnabled.mockReset();
     callMedia.status = "connected";
     callMedia.start.mockReset().mockResolvedValue(undefined);
     callMedia.stop.mockReset();
@@ -93,6 +102,9 @@ describe("Room", () => {
     const view = renderRoom();
 
     await waitFor(() => expect(callMedia.start).toHaveBeenCalledOnce());
+    await waitFor(() => {
+      expect(room.updateMediaState).toHaveBeenCalledWith(false, false);
+    });
     view.unmount();
 
     expect(callMedia.stop).toHaveBeenCalledOnce();
@@ -134,5 +146,25 @@ describe("Room", () => {
     await user.click(screen.getAllByRole("button")[buttonIndex]);
 
     expect(callMedia.publishLocalMedia).toHaveBeenCalledWith(kind);
+    expect(room.updateMediaState).toHaveBeenCalledWith(
+      kind === "video",
+      kind === "audio",
+    );
+  });
+
+  it("updates shared state when muting an existing camera track", async () => {
+    const user = userEvent.setup();
+    localMedia.cameraEnabled = true;
+    localMedia.stream = {
+      getVideoTracks: () => [{ readyState: "live" }],
+      getAudioTracks: () => [],
+    } as unknown as MediaStream;
+    renderRoom();
+
+    await user.click(screen.getAllByRole("button")[0]);
+
+    expect(localMedia.setCameraEnabled).toHaveBeenCalledWith(false);
+    expect(room.updateMediaState).toHaveBeenCalledWith(false, false);
+    expect(callMedia.publishLocalMedia).not.toHaveBeenCalled();
   });
 });

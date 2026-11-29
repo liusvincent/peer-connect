@@ -25,12 +25,19 @@ export type LeaveRoomRequest = ClientRequestBase & {
   type: "leave-room";
 };
 
+export type UpdateMediaStateRequest = ClientRequestBase & {
+  type: "update-media-state";
+  camera_enabled: boolean;
+  microphone_enabled: boolean;
+};
+
 export type ClientRequest =
   | WebRTCOfferRequest
   | CreateUserRequest
   | CreateRoomRequest
   | JoinRoomRequest
-  | LeaveRoomRequest;
+  | LeaveRoomRequest
+  | UpdateMediaStateRequest;
 
 type ClientEventBase = {
   event_id: string;

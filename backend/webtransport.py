@@ -26,6 +26,7 @@ from messages import (
     CreateUserRequest,
     JoinRoomRequest,
     LeaveRoomRequest,
+    UpdateMediaStateRequest,
     RequestErrorResponse,
     WebRTCOfferRequest,
     WebRTCReady,
@@ -247,6 +248,8 @@ class WebTransportSession:
                     return await self.meeting.handle_join_room(request)
                 case LeaveRoomRequest():
                     return await self.meeting.handle_leave_room(request)
+                case UpdateMediaStateRequest():
+                    return await self.meeting.handle_update_media_state(request)
                 case _:
                     return RequestErrorResponse(
                         request_id=request.request_id,

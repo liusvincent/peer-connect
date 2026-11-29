@@ -1,5 +1,5 @@
 import { Navigate, useNavigate } from "react-router-dom";
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 
 import { useWebTransport } from "../hooks/useWebTransport";
 import { useRoom } from "../hooks/useRoom";
@@ -12,7 +12,12 @@ import CallControl from "../components/CallControl"
 export default function Room() {
   const navigate = useNavigate();
   const transport = useWebTransport();
-  const { room, leaveRoom, status: roomStatus } = useRoom();
+  const {
+    room,
+    leaveRoom,
+    updateMediaState,
+    status: roomStatus,
+  } = useRoom();
   const localMedia = useLocalMedia();
   const callMedia = useCallMedia();
   const roomId = room?.id;
@@ -22,17 +27,27 @@ export default function Room() {
     localMedia.stream?.getVideoTracks().some(isLiveTrack) ?? false;
   const hasMicrophoneTrack =
     localMedia.stream?.getAudioTracks().some(isLiveTrack) ?? false;
+  const syncMediaState = useEffectEvent(() =>
+    updateMediaState(localMedia.cameraEnabled, localMedia.micEnabled),
+  );
 
   useEffect(() => {
     if (!roomId || !userId) {
       return;
     }
 
-    void startCallMedia().catch((err) => {
-      if (!(err instanceof DOMException && err.name === "AbortError")) {
-        console.error("Could not start the call", err);
-      }
-    });
+    void startCallMedia().then(
+      () => {
+        void syncMediaState().catch((err) => {
+          console.error("Could not sync initial media state", err);
+        });
+      },
+      (err) => {
+        if (!(err instanceof DOMException && err.name === "AbortError")) {
+          console.error("Could not start the call", err);
+        }
+      },
+    );
 
     return () => {
       stopCallMedia();
@@ -45,12 +60,20 @@ export default function Room() {
 
   async function handleCamera(): Promise<void> {
     if (hasCameraTrack) {
-      localMedia.setCameraEnabled(!localMedia.cameraEnabled);
+      const enabled = !localMedia.cameraEnabled;
+      localMedia.setCameraEnabled(enabled);
+
+      try {
+        await updateMediaState(enabled, localMedia.micEnabled);
+      } catch (err) {
+        console.error("Could not update camera state", err);
+      }
       return;
     }
 
     try {
       await callMedia.publishLocalMedia("video");
+      await updateMediaState(true, localMedia.micEnabled);
     } catch (err) {
       console.error("Could not publish camera media", err);
     }
@@ -58,12 +81,20 @@ export default function Room() {
 
   async function handleMic(): Promise<void> {
     if (hasMicrophoneTrack) {
-      localMedia.setMicEnabled(!localMedia.micEnabled);
+      const enabled = !localMedia.micEnabled;
+      localMedia.setMicEnabled(enabled);
+
+      try {
+        await updateMediaState(localMedia.cameraEnabled, enabled);
+      } catch (err) {
+        console.error("Could not update microphone state", err);
+      }
       return;
     }
 
     try {
       await callMedia.publishLocalMedia("audio");
+      await updateMediaState(localMedia.cameraEnabled, true);
     } catch (err) {
       console.error("Could not publish microphone media", err);
     }

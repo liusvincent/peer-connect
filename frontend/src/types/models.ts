@@ -1,6 +1,8 @@
 export type Participant = {
   id: string;
   name: string;
+  camera_enabled: boolean;
+  microphone_enabled: boolean;
 };
 
 export type Room = {

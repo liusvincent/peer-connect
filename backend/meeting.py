@@ -15,6 +15,8 @@ from messages import (
     WebRTCIceCandidate,
     CreateUserResponse,
     RoomUpdated,
+    UpdateMediaStateRequest,
+    MediaStateUpdatedResponse,
 )
 
 from rooms import Participant, RoomManager, Room
@@ -360,6 +362,24 @@ class MeetingHandler:
             request_id=request.request_id,
             room_id=room_id,
         )
+
+    async def handle_update_media_state(
+        self,
+        request: ClientRequest,
+    ) -> ServerResponse:
+        assert isinstance(request, UpdateMediaStateRequest)
+
+        self._require_state(MeetingState.IN_ROOM, MeetingState.MEDIA_ACTIVE)
+        participant, room_id = self._require_participant_in_room()
+
+        await self.room_manager.update_media_state(
+            participant_id=participant.id,
+            room_id=room_id,
+            camera_enabled=request.camera_enabled,
+            microphone_enabled=request.microphone_enabled,
+        )
+
+        return MediaStateUpdatedResponse(request_id=request.request_id)
 
     async def close(self) -> None:
         async with self._close_lock:
