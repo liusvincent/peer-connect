@@ -5,6 +5,7 @@ from aioquic.asyncio import serve
 import asyncio
 import logging
 
+import settings
 from webtransport import WebTransportProtocol
 from rooms import RoomManager
 
@@ -18,10 +19,15 @@ async def shutdown_server(server, protocols, room_manager: RoomManager) -> None:
     """Stop network input before closing protocols and shared room state."""
     server.close()
 
-    results = await asyncio.gather(
-        *(protocol.shutdown() for protocol in list(protocols)),
-        return_exceptions=True,
-    )
+    try:
+        async with asyncio.timeout(settings.SERVER_SHUTDOWN_TIMEOUT_SECONDS):
+            results = await asyncio.gather(
+                *(protocol.shutdown() for protocol in list(protocols)),
+                return_exceptions=True,
+            )
+    except TimeoutError:
+        logger.error("Protocol shutdown timed out")
+        results = []
 
     for result in results:
         if isinstance(result, BaseException):
@@ -30,7 +36,11 @@ async def shutdown_server(server, protocols, room_manager: RoomManager) -> None:
                 exc_info=(type(result), result, result.__traceback__),
             )
 
-    await room_manager.close()
+    try:
+        async with asyncio.timeout(settings.SERVER_SHUTDOWN_TIMEOUT_SECONDS):
+            await room_manager.close()
+    except TimeoutError:
+        logger.error("Room manager shutdown timed out")
 
 
 async def main():
@@ -44,7 +54,11 @@ async def main():
     cert_path = os.getenv("PEER_CONNECT_CERT_PATH", "cert.pem")
     key_path = os.getenv("PEER_CONNECT_KEY_PATH", "key.pem")
 
-    configuration = QuicConfiguration(is_client=False, alpn_protocols=H3_ALPN)
+    configuration = QuicConfiguration(
+        is_client=False,
+        alpn_protocols=H3_ALPN,
+        idle_timeout=settings.QUIC_IDLE_TIMEOUT_SECONDS,
+    )
     configuration.load_cert_chain(cert_path, key_path)
 
     room_manager = RoomManager()

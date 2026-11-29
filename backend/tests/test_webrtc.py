@@ -11,6 +11,7 @@ from aiortc import (
     VideoStreamTrack,
 )
 
+import settings
 from webrtc import WebRTCSession
 
 
@@ -186,6 +187,25 @@ class TestTrackSubscriptionLifecycle:
             )
 
         assert track.readyState == "ended"
+
+
+@pytest.mark.asyncio
+async def test_offer_processing_times_out_and_releases_negotiation_lock(monkeypatch):
+    session = make_session()
+
+    async def never_set_remote_description(_offer):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(settings, "WEBRTC_NEGOTIATION_TIMEOUT_SECONDS", 0.01)
+    session.pc.setRemoteDescription = never_set_remote_description
+
+    try:
+        with pytest.raises(TimeoutError):
+            await session.handle_offer("test-sdp")
+
+        assert session.negotiation_lock.locked() is False
+    finally:
+        await session.close()
 
 
 @pytest.mark.asyncio

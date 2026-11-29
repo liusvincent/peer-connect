@@ -115,6 +115,12 @@ class MeetingHandler:
 
         try:
             answer_sdp, outgoing_media = await self.webrtc.handle_offer(request.sdp)
+        except TimeoutError as error:
+            await self.close()
+            raise ApplicationError(
+                ErrorCode.WEBRTC_UNAVAILABLE,
+                detail="WebRTC negotiation timed out",
+            ) from error
         except Exception:
             await self.close()
             raise

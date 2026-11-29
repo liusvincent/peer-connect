@@ -230,6 +230,30 @@ class TestWebRTCOffers:
         assert handler.webrtc is None
         webrtc.close.assert_awaited_once_with()
 
+    @pytest.mark.asyncio
+    async def test_offer_timeout_closes_meeting_and_returns_safe_error(self):
+        handler = make_meeting()
+        webrtc = MagicMock(spec=WebRTCSession)
+
+        handler.participant = make_participant()
+        handler.state = MeetingState.IN_ROOM
+        webrtc.handle_offer.side_effect = TimeoutError
+        handler.webrtc = webrtc
+
+        with pytest.raises(ApplicationError) as error:
+            await handler.handle_webrtc_offer(
+                WebRTCOfferRequest(
+                    type="webrtc-offer",
+                    request_id="request-1",
+                    sdp="test-sdp",
+                )
+            )
+
+        assert error.value.code is ErrorCode.WEBRTC_UNAVAILABLE
+        assert error.value.detail == "WebRTC negotiation timed out"
+        assert handler.closed is True
+        webrtc.close.assert_awaited_once_with()
+
 
 class TestMediaActivation:
     @pytest.mark.asyncio

@@ -1,7 +1,9 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import main
 from main import shutdown_server
 from rooms import RoomManager
 from webtransport import WebTransportProtocol
@@ -28,3 +30,22 @@ async def test_shutdown_server_closes_resources_in_ownership_order():
     await shutdown_server(server, {protocol}, room_manager)
 
     assert operations == ["server", "protocol", "rooms"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_timeout_still_attempts_room_cleanup(monkeypatch):
+    server = MagicMock()
+    protocol = MagicMock(spec=WebTransportProtocol)
+    room_manager = MagicMock(spec=RoomManager)
+
+    async def never_finishes():
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(main.settings, "SERVER_SHUTDOWN_TIMEOUT_SECONDS", 0.01)
+    protocol.shutdown = AsyncMock(side_effect=never_finishes)
+    room_manager.close = AsyncMock()
+
+    await shutdown_server(server, {protocol}, room_manager)
+
+    server.close.assert_called_once_with()
+    room_manager.close.assert_awaited_once_with()

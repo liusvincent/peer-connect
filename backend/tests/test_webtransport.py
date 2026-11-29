@@ -716,6 +716,35 @@ class TestWebTransportProtocolTermination:
 
 class TestWebTransportProtocolClosing:
     @pytest.mark.asyncio
+    async def test_heartbeat_timeout_closes_connection_and_shuts_down(
+        self,
+        protocol,
+        monkeypatch,
+    ):
+        monkeypatch.setattr(
+            webtransport.settings,
+            "WEBTRANSPORT_HEARTBEAT_INTERVAL_SECONDS",
+            0.01,
+        )
+        monkeypatch.setattr(
+            webtransport.settings,
+            "WEBTRANSPORT_HEARTBEAT_TIMEOUT_SECONDS",
+            0.01,
+        )
+
+        async def never_ping():
+            await asyncio.Event().wait()
+
+        protocol.ping = AsyncMock(side_effect=never_ping)
+        protocol.close = MagicMock()
+        protocol.shutdown = AsyncMock()
+
+        await protocol.heartbeat()
+
+        protocol.close.assert_called_once_with(reason_phrase="heartbeat timeout")
+        protocol.shutdown.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
     async def test_close_handler_removes_and_closes_handler(self, protocol):
         handler = mock_handler()
         protocol.handlers[7] = handler

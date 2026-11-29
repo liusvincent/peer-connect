@@ -14,6 +14,8 @@ from dataclasses import dataclass
 import asyncio
 import logging
 
+import settings
+
 
 logger = logging.getLogger(__name__)
 
@@ -126,11 +128,12 @@ class WebRTCSession:
             if self.closed:
                 raise RuntimeError("WebRTC session is closed")
 
-            offer = RTCSessionDescription(sdp=sdp, type="offer")
-            await self.pc.setRemoteDescription(offer)
+            async with asyncio.timeout(settings.WEBRTC_NEGOTIATION_TIMEOUT_SECONDS):
+                offer = RTCSessionDescription(sdp=sdp, type="offer")
+                await self.pc.setRemoteDescription(offer)
 
-            answer = await self.pc.createAnswer()
-            await self.pc.setLocalDescription(answer)
+                answer = await self.pc.createAnswer()
+                await self.pc.setLocalDescription(answer)
 
             media = self._get_outgoing_media()
 

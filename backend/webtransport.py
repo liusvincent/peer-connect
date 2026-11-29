@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 
+import settings
 from rooms import RoomManager
 from errors import ApplicationError, ErrorCode
 
@@ -370,10 +371,18 @@ class WebTransportProtocol(QuicConnectionProtocol):
     async def heartbeat(self) -> None:
         try:
             while not self.closed:
-                await asyncio.sleep(20)
-                await self.ping()
+                await asyncio.sleep(settings.WEBTRANSPORT_HEARTBEAT_INTERVAL_SECONDS)
+
+                async with asyncio.timeout(
+                    settings.WEBTRANSPORT_HEARTBEAT_TIMEOUT_SECONDS
+                ):
+                    await self.ping()
         except asyncio.CancelledError:
             raise
+        except TimeoutError:
+            logger.warning("QUIC heartbeat timed out")
+            self.close(reason_phrase="heartbeat timeout")
+            await self.shutdown()
         except ConnectionError:
             await self.shutdown()
 
