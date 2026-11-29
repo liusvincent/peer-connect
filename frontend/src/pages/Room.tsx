@@ -29,7 +29,9 @@ export default function Room() {
     }
 
     void startCallMedia().catch((err) => {
-      console.error("Could not start the call", err);
+      if (!(err instanceof DOMException && err.name === "AbortError")) {
+        console.error("Could not start the call", err);
+      }
     });
 
     return () => {

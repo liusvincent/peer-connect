@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   MemoryRouter,
@@ -96,6 +96,22 @@ describe("Room", () => {
     view.unmount();
 
     expect(callMedia.stop).toHaveBeenCalledOnce();
+  });
+
+  it("does not log expected call-start cancellation", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    callMedia.start.mockRejectedValue(
+      new DOMException("Media request was cancelled", "AbortError"),
+    );
+
+    renderRoom();
+
+    await waitFor(() => expect(callMedia.start).toHaveBeenCalledOnce());
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(consoleError).not.toHaveBeenCalled();
   });
 
   it("leaves the room and returns home", async () => {
