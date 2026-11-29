@@ -14,15 +14,12 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   const activeRoom = transport.status === "disconnected" ? null : room;
 
   useEffect(() => {
-    return transport.listen(handleRoomUpdated)
+    return transport.listen((event: ServerEvent) => {
+      if (event.type === "room-updated") {
+        setRoom(event.room);
+      }
+    });
   }, [transport]);
-
-  function handleRoomUpdated(event: ServerEvent): void {
-    if (event.type !== "room-updated")
-      return;
-
-    setRoom(event.room);
-  }
 
   function ensureDisconnected(): void {
     if (transport.status !== "disconnected") {
@@ -51,14 +48,14 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function joinLobby(roomId: string, userName: string): Promise<Room> {
+  async function joinRoom(roomId: string, userName: string): Promise<Room> {
     ensureDisconnected();
 
     await transport.connect(userName);
 
     const message = {
       request_id: crypto.randomUUID(),
-      type: "join-lobby",
+      type: "join-room",
       room_id: roomId,
     } satisfies ClientRequest;
 
@@ -71,18 +68,6 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       await transport.disconnect();
       throw err;
     }
-  }
-
-  async function joinRoom(): Promise<Room> {
-    const message = {
-      request_id: crypto.randomUUID(),
-      type: "join-room",
-    } satisfies ClientRequest;
-
-    const response = await transport.request(message);
-
-    setRoom(response.room);
-    return response.room;
   }
 
   async function leaveRoom() {
@@ -107,7 +92,6 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         room: activeRoom,
         createRoom,
         joinRoom,
-        joinLobby,
         leaveRoom,
       }}
     >

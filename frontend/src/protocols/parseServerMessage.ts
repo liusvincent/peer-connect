@@ -7,7 +7,6 @@ const responseTypes = {
   "webrtc-offer": "webrtc-answer",
   "create-user": "user-answer",
   "join-room": "joined-room",
-  "join-lobby": "joined-lobby",
   "create-room": "joined-room",
   "leave-room": "left-room",
 } as const satisfies Record<ClientRequest["type"], GoodServerResponse["type"]>;

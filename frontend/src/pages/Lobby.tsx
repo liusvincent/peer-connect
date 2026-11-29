@@ -1,7 +1,11 @@
-import { Navigate, useNavigate } from "react-router-dom";
+import {
+  Navigate,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
 import { useState, useEffect } from "react";
 
-import { useWebTransport } from "../hooks/useWebTransport";
 import { useRoom } from "../hooks/useRoom";
 import { useLocalMedia } from "../hooks/useLocalMedia";
 
@@ -9,25 +13,30 @@ import VideoPreview from "../components/VideoPreview";
 
 export default function Lobby() {
   const navigate = useNavigate();
-  const transport = useWebTransport();
-  const { room, joinRoom } = useRoom();
+  const location = useLocation();
+  const { roomId } = useParams();
+  const { joinRoom } = useRoom();
   const localMedia = useLocalMedia();
+
+  const targetRoomId = roomId ?? "";
+  const state = location.state as { userName?: unknown } | null;
+  const userName =
+    typeof state?.userName === "string" ? state.userName.trim() : "";
 
   const [lobbyError, setLobbyError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!room || !transport.user) return;
     void localMedia.start().catch(() => {});
   }, []);
 
-  if (!room || !transport.user) {
+  if (!targetRoomId || !userName) {
     return <Navigate to="/" replace />;
   }
 
   async function handleJoinRoom(): Promise<void> {
     setLobbyError(null);
     try {
-      const room = await joinRoom();
+      const room = await joinRoom(targetRoomId, userName);
       navigate(`/room/${encodeURIComponent(room.id)}`);
     } catch (err) {
       console.error(err);

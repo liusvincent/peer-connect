@@ -5,20 +5,16 @@ import { useRoom } from "../hooks/useRoom";
 
 export default function Home() {
   const navigate = useNavigate();
-  const { joinLobby, createRoom } = useRoom();
+  const { createRoom } = useRoom();
 
   const [error, setError] = useState<string | null>(null);
 
   async function handleJoin(roomId: string, userName: string): Promise<void> {
     setError(null);
 
-    try {
-      const room = await joinLobby(roomId, userName);
-      navigate(`/lobby/${encodeURIComponent(room.id)}`);
-    } catch (err) {
-      console.error(err);
-      setError("Could not join the room");
-    }
+    navigate(`/lobby/${encodeURIComponent(roomId)}`, {
+      state: { userName },
+    });
   };
 
   async function handleCreate(userName: string): Promise<void> {

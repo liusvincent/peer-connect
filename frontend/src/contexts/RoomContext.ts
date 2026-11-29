@@ -5,8 +5,7 @@ type RoomContextValue = {
   room: Room | null;
 
   createRoom: (userName: string) => Promise<Room>;
-  joinLobby: (roomId: string, userName: string) => Promise<Room>;
-  joinRoom: () => Promise<Room>;
+  joinRoom: (roomId: string, userName: string) => Promise<Room>;
   leaveRoom: () => Promise<void>;
 };
 

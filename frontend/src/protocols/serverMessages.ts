@@ -32,11 +32,6 @@ export type JoinedRoomResponse = ServerResponseBase & {
   room: Room;
 };
 
-export type JoinedLobbyResponse = ServerResponseBase & {
-  type: "joined-lobby";
-  room: Room;
-};
-
 export type LeftRoomResponse = ServerResponseBase & {
   type: "left-room";
   room_id: string;
@@ -46,7 +41,6 @@ export type ServerResponse =
   | WebRTCAnswerResponse
   | CreateUserResponse
   | RequestErrorResponse
-  | JoinedLobbyResponse
   | JoinedRoomResponse
   | LeftRoomResponse;
 

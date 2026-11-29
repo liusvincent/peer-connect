@@ -16,13 +16,9 @@ export type CreateRoomRequest = ClientRequestBase & {
   type: "create-room";
 };
 
-export type JoinLobbyRequest = ClientRequestBase & {
-  type: "join-lobby";
-  room_id: string;
-};
-
 export type JoinRoomRequest = ClientRequestBase & {
   type: "join-room";
+  room_id: string;
 };
 
 export type LeaveRoomRequest = ClientRequestBase & {
@@ -33,7 +29,6 @@ export type ClientRequest =
   | WebRTCOfferRequest
   | CreateUserRequest
   | CreateRoomRequest
-  | JoinLobbyRequest
   | JoinRoomRequest
   | LeaveRoomRequest;
 
