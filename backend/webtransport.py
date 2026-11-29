@@ -368,34 +368,25 @@ class WebTransportProtocol(QuicConnectionProtocol):
         self.room_manager = room_manager
         self.on_shutdown = on_shutdown
         self.tasks: set[asyncio.Task] = set()
-        self.heartbeat_task: asyncio.Task | None = None
+        self.keepalive_task: asyncio.Task | None = None
+        self._keepalive_id = 0
         self._shutdown_task: asyncio.Task | None = None
         self.closed = False
         self._shutdown_lock = asyncio.Lock()
         self._shutdown_complete = asyncio.Event()
 
-    async def heartbeat(self) -> None:
-        try:
-            while not self.closed:
-                await asyncio.sleep(settings.WEBTRANSPORT_HEARTBEAT_INTERVAL_SECONDS)
+    async def keepalive(self) -> None:
+        while not self.closed:
+            await asyncio.sleep(settings.WEBTRANSPORT_KEEPALIVE_INTERVAL_SECONDS)
 
-                async with asyncio.timeout(
-                    settings.WEBTRANSPORT_HEARTBEAT_TIMEOUT_SECONDS
-                ):
-                    await self.ping()
-        except asyncio.CancelledError:
-            raise
-        except TimeoutError:
-            logger.warning("QUIC heartbeat timed out")
-            self.close(reason_phrase="heartbeat timeout")
-            await self.shutdown()
-        except ConnectionError:
-            await self.shutdown()
+            self._keepalive_id += 1
+            self._quic.send_ping(self._keepalive_id)
+            self.transmit()
 
     def quic_event_received(self, event) -> None:
         if isinstance(event, ProtocolNegotiated):
             self.http = H3Connection(self._quic, enable_webtransport=True)
-            self.heartbeat_task = self.spawn(self.heartbeat())
+            self.keepalive_task = self.spawn(self.keepalive())
 
         if isinstance(event, ConnectionTerminated):
             logger.info(
@@ -578,12 +569,12 @@ class WebTransportProtocol(QuicConnectionProtocol):
                 self.handlers.clear()
 
                 current_task = asyncio.current_task()
-                heartbeat_task = self.heartbeat_task
-                self.heartbeat_task = None
+                keepalive_task = self.keepalive_task
+                self.keepalive_task = None
                 tasks = [
                     task
                     for task in self.tasks
-                    if task is not current_task and task is not heartbeat_task
+                    if task is not current_task and task is not keepalive_task
                 ]
 
         if wait_for_shutdown:
@@ -591,9 +582,9 @@ class WebTransportProtocol(QuicConnectionProtocol):
             return
 
         try:
-            if heartbeat_task is not None and heartbeat_task is not current_task:
-                heartbeat_task.cancel()
-                await asyncio.gather(heartbeat_task, return_exceptions=True)
+            if keepalive_task is not None and keepalive_task is not current_task:
+                keepalive_task.cancel()
+                await asyncio.gather(keepalive_task, return_exceptions=True)
 
             await asyncio.gather(
                 *(handler.close() for handler in handlers),

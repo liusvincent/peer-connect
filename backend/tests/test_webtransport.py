@@ -744,33 +744,23 @@ class TestWebTransportProtocolTermination:
 
 class TestWebTransportProtocolClosing:
     @pytest.mark.asyncio
-    async def test_heartbeat_timeout_closes_connection_and_shuts_down(
+    async def test_keepalive_sends_quic_ping(
         self,
         protocol,
         monkeypatch,
     ):
         monkeypatch.setattr(
             webtransport.settings,
-            "WEBTRANSPORT_HEARTBEAT_INTERVAL_SECONDS",
-            0.01,
+            "WEBTRANSPORT_KEEPALIVE_INTERVAL_SECONDS",
+            0,
         )
-        monkeypatch.setattr(
-            webtransport.settings,
-            "WEBTRANSPORT_HEARTBEAT_TIMEOUT_SECONDS",
-            0.01,
-        )
+        protocol._quic = MagicMock()
+        protocol.transmit.side_effect = lambda: setattr(protocol, "closed", True)
 
-        async def never_ping():
-            await asyncio.Event().wait()
+        await protocol.keepalive()
 
-        protocol.ping = AsyncMock(side_effect=never_ping)
-        protocol.close = MagicMock()
-        protocol.shutdown = AsyncMock()
-
-        await protocol.heartbeat()
-
-        protocol.close.assert_called_once_with(reason_phrase="heartbeat timeout")
-        protocol.shutdown.assert_awaited_once_with()
+        protocol._quic.send_ping.assert_called_once_with(1)
+        protocol.transmit.assert_called_once_with()
 
     @pytest.mark.asyncio
     async def test_close_handler_removes_and_closes_handler(self, protocol):
@@ -842,7 +832,7 @@ class TestWebTransportProtocolClosing:
         handler.close.assert_awaited_once_with()
 
     @pytest.mark.asyncio
-    async def test_shutdown_cancels_and_awaits_heartbeat(self, protocol):
+    async def test_shutdown_cancels_and_awaits_keepalive(self, protocol):
         task_started = asyncio.Event()
 
         async def background_work():
@@ -850,7 +840,7 @@ class TestWebTransportProtocolClosing:
             await asyncio.Event().wait()
 
         task = protocol.spawn(background_work())
-        protocol.heartbeat_task = task
+        protocol.keepalive_task = task
 
         assert task is not None
 
