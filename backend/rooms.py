@@ -467,10 +467,20 @@ class Room:
             return
 
         try:
-            await asyncio.gather(
+            cleanup_results = await asyncio.gather(
                 *(publication.close() for publication in publications),
                 return_exceptions=True,
             )
+
+            for result in cleanup_results:
+                if isinstance(result, BaseException):
+                    logger.error(
+                        "Room publication cleanup failed room=%s",
+                        self.id,
+                        exc_info=(type(result), result, result.__traceback__),
+                    )
+
+            logger.info("Room closed room=%s", self.id)
         finally:
             self._close_complete.set()
 
@@ -503,6 +513,13 @@ class RoomManager:
             await room.add_participant(participant)
             self.rooms[room.id] = room
 
+        logger.info(
+            "Room created room=%s participant=%s count=%s",
+            room.id,
+            participant.id,
+            len(room.participants),
+        )
+
         return room
 
     async def join_room(self, participant: Participant, room_id: str) -> Room:
@@ -510,6 +527,12 @@ class RoomManager:
         added = await room.add_participant(participant)
 
         if added:
+            logger.info(
+                "Participant joined room room=%s participant=%s count=%s",
+                room.id,
+                participant.id,
+                len(room.participants),
+            )
             await room.notify_room_updated(exclude_id=participant.id)
 
         return room
@@ -526,6 +549,13 @@ class RoomManager:
             if room.closed:
                 await self.close_room(room_id)
             raise
+
+        logger.info(
+            "Participant left room room=%s participant=%s count=%s",
+            room.id,
+            participant_id,
+            len(room.participants),
+        )
 
         if should_close:
             await self.close_room(room_id)
@@ -614,10 +644,18 @@ class RoomManager:
             return
 
         try:
-            await asyncio.gather(
+            results = await asyncio.gather(
                 *(room.close() for room in rooms),
                 return_exceptions=True,
             )
+
+            for room, result in zip(rooms, results, strict=True):
+                if isinstance(result, BaseException):
+                    logger.error(
+                        "Room cleanup failed room=%s",
+                        room.id,
+                        exc_info=(type(result), result, result.__traceback__),
+                    )
         finally:
             self._close_complete.set()
 

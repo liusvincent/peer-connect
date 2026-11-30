@@ -135,14 +135,21 @@ class TestWebTransportSessionLifecycle:
         session.meeting.close.assert_awaited_once_with()
 
     @pytest.mark.asyncio
-    async def test_close_is_idempotent(self):
+    async def test_close_is_idempotent(self, caplog):
         session = make_session(session_id=10)
         session.meeting.close = AsyncMock()
+        caplog.set_level("INFO", logger="webtransport")
 
         await session.close()
         await session.close()
 
         session.meeting.close.assert_awaited_once_with()
+        ended_logs = [
+            record
+            for record in caplog.records
+            if record.getMessage().startswith("WebTransport session ended")
+        ]
+        assert len(ended_logs) == 1
 
     @pytest.mark.asyncio
     async def test_concurrent_close_waits_for_cleanup(self):
@@ -383,14 +390,16 @@ class TestWebTransportSessionBuffer:
 
 class TestWebTransportSessionDispatch:
     @pytest.mark.asyncio
-    async def test_invalid_message_returns_error(self, session):
+    async def test_invalid_message_returns_error(self, session, caplog):
         session.send_message = MagicMock()
+        caplog.set_level("WARNING", logger="webtransport")
 
         await session.dispatch_message(b"not-json")
 
         error = session.send_message.call_args.args[0]
         assert error.type == "message-error"
         assert error.message == ErrorCode.INVALID_MESSAGE.value
+        assert "error=invalid-message" in caplog.text
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -535,19 +544,22 @@ class TestWebTransportSessionDispatch:
         assert response.message == message
 
     @pytest.mark.asyncio
-    async def test_application_error_detail_is_returned(self, session):
+    async def test_application_error_detail_is_returned(self, session, caplog):
         session.meeting.handle_create_room = AsyncMock(
             side_effect=ApplicationError(
                 ErrorCode.INVALID_MEETING_STATE,
                 detail="current state is connected",
             )
         )
+        caplog.set_level("DEBUG", logger="webtransport")
 
         response = await session.dispatch_request(
             CreateRoomRequest(type="create-room", request_id="request-1")
         )
 
         assert response.message == "current state is connected"
+        assert "error=invalid-meeting-state" in caplog.text
+        assert "detail='current state is connected'" in caplog.text
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -613,6 +625,7 @@ class TestWebTransportProtocolConnect:
                 transmit=protocol.transmit,
                 room_manager=protocol.room_manager,
                 request_termination=protocol.terminate_handler,
+                connection_id=protocol.connection_id,
             )
             assert protocol.handlers[0] is handler
             assert protocol.keepalive_task is not None

@@ -11,6 +11,7 @@ from aioquic.asyncio import QuicConnectionProtocol
 import asyncio
 import json
 import logging
+import secrets
 
 import settings
 from rooms import RoomManager
@@ -67,16 +68,23 @@ class WebTransportSession:
         transmit: Callable[[], None],
         room_manager: RoomManager,
         request_termination: Callable[[int], Awaitable[None]],
+        connection_id: str = "unknown",
     ) -> None:
         # transport dependencies
         self.connection = connection
         self.session_id = session_id
         self.transmit = transmit
         self.request_termination = request_termination
+        self.connection_id = connection_id
         self.control_stream_id: int | None = None
 
         # session-owned states
-        self.meeting = MeetingHandler(room_manager, self.send_message, self.terminate)
+        self.meeting = MeetingHandler(
+            room_manager,
+            self.send_message,
+            self.terminate,
+            session_id=f"{connection_id}/{session_id}",
+        )
         self.closed = False
         self.terminated = False
         self.input_ended = False
@@ -144,8 +152,9 @@ class WebTransportSession:
                     raise
                 except Exception:
                     logger.exception(
-                        "Message handler failed",
-                        extra={"session_id": self.session_id},
+                        "Message handler failed connection=%s session=%s",
+                        self.connection_id,
+                        self.session_id,
                     )
 
                 if self.closed:
@@ -176,14 +185,29 @@ class WebTransportSession:
         try:
             message = parse_client_message(json.loads(raw_message))
         except (UnicodeDecodeError, json.JSONDecodeError, ValidationError):
+            logger.warning(
+                "Client message rejected connection=%s session=%s "
+                "error=%s",
+                self.connection_id,
+                self.session_id,
+                ErrorCode.INVALID_MESSAGE.value,
+            )
             self.send_message(
                 MessageErrorResponse(message=ErrorCode.INVALID_MESSAGE.value)
             )
             return
 
+        message_id = (
+            message.event_id
+            if isinstance(message, ClientEventBase)
+            else message.request_id
+        )
         logger.debug(
-            "Received client message",
-            extra={"session_id": self.session_id, "message_type": message.type},
+            "Client message received connection=%s session=%s message=%s type=%s",
+            self.connection_id,
+            self.session_id,
+            message_id,
+            message.type,
         )
 
         try:
@@ -213,6 +237,16 @@ class WebTransportSession:
                     return None
 
         except ApplicationError as error:
+            logger.debug(
+                "Client event rejected connection=%s session=%s event=%s "
+                "type=%s error=%s detail=%r",
+                self.connection_id,
+                self.session_id,
+                event.event_id,
+                event.type,
+                error.code.value,
+                error.detail,
+            )
             return EventErrorResponse(
                 event_id=event.event_id,
                 message=str(error),
@@ -220,12 +254,12 @@ class WebTransportSession:
 
         except Exception:
             logger.exception(
-                "Unexpected client event failure",
-                extra={
-                    "session_id": self.session_id,
-                    "event_id": event.event_id,
-                    "event_type": event.type,
-                },
+                "Unexpected client event failure connection=%s session=%s "
+                "event=%s type=%s",
+                self.connection_id,
+                self.session_id,
+                event.event_id,
+                event.type,
             )
             return EventErrorResponse(
                 event_id=event.event_id,
@@ -257,6 +291,16 @@ class WebTransportSession:
                     )
 
         except ApplicationError as error:
+            logger.debug(
+                "Client request rejected connection=%s session=%s request=%s "
+                "type=%s error=%s detail=%r",
+                self.connection_id,
+                self.session_id,
+                request.request_id,
+                request.type,
+                error.code.value,
+                error.detail,
+            )
             return RequestErrorResponse(
                 request_id=request.request_id,
                 message=str(error),
@@ -264,12 +308,12 @@ class WebTransportSession:
 
         except Exception:
             logger.exception(
-                "Unexpected client request failure",
-                extra={
-                    "session_id": self.session_id,
-                    "request_id": request.request_id,
-                    "request_type": request.type,
-                },
+                "Unexpected client request failure connection=%s session=%s "
+                "request=%s type=%s",
+                self.connection_id,
+                self.session_id,
+                request.request_id,
+                request.type,
             )
             return RequestErrorResponse(
                 request_id=request.request_id,
@@ -329,10 +373,16 @@ class WebTransportSession:
                 await self.meeting.close()
             except Exception:
                 logger.exception(
-                    "Meeting cleanup failed",
-                    extra={"session_id": self.session_id},
+                    "Meeting cleanup failed connection=%s session=%s",
+                    self.connection_id,
+                    self.session_id,
                 )
         finally:
+            logger.info(
+                "WebTransport session ended connection=%s session=%s",
+                self.connection_id,
+                self.session_id,
+            )
             self._close_complete.set()
 
     async def terminate(self) -> None:
@@ -374,6 +424,7 @@ class WebTransportProtocol(QuicConnectionProtocol):
         self.closed = False
         self._shutdown_lock = asyncio.Lock()
         self._shutdown_complete = asyncio.Event()
+        self.connection_id = secrets.token_hex(4)
 
     async def keepalive(self) -> None:
         while not self.closed:
@@ -400,14 +451,18 @@ class WebTransportProtocol(QuicConnectionProtocol):
     def quic_event_received(self, event) -> None:
         if isinstance(event, ProtocolNegotiated):
             self.http = H3Connection(self._quic, enable_webtransport=True)
+            logger.info(
+                "QUIC connection established connection=%s protocol=%s",
+                self.connection_id,
+                event.alpn_protocol,
+            )
 
         if isinstance(event, ConnectionTerminated):
             logger.info(
-                "QUIC connection terminated",
-                extra={
-                    "error_code": event.error_code,
-                    "reason": event.reason_phrase,
-                },
+                "QUIC connection terminated connection=%s error=%s reason=%r",
+                self.connection_id,
+                event.error_code,
+                event.reason_phrase,
             )
             self.start_shutdown()
 
@@ -433,6 +488,7 @@ class WebTransportProtocol(QuicConnectionProtocol):
                     transmit=self.transmit,
                     room_manager=self.room_manager,
                     request_termination=self.terminate_handler,
+                    connection_id=self.connection_id,
                 )
 
                 self.handlers[event.stream_id] = handler
@@ -447,8 +503,9 @@ class WebTransportProtocol(QuicConnectionProtocol):
                 )
 
                 logger.info(
-                    "WebTransport session created",
-                    extra={"session_id": event.stream_id},
+                    "WebTransport session created connection=%s session=%s",
+                    self.connection_id,
+                    event.stream_id,
                 )
 
             else:
@@ -489,7 +546,8 @@ class WebTransportProtocol(QuicConnectionProtocol):
         error = task.exception()
         if error is not None:
             logger.error(
-                "Protocol task failed",
+                "Protocol task failed connection=%s",
+                self.connection_id,
                 exc_info=(type(error), error, error.__traceback__),
             )
 
@@ -507,7 +565,8 @@ class WebTransportProtocol(QuicConnectionProtocol):
         error = task.exception()
         if error is not None:
             logger.error(
-                "Protocol cleanup failed",
+                "Protocol cleanup failed connection=%s",
+                self.connection_id,
                 exc_info=(type(error), error, error.__traceback__),
             )
 
@@ -521,15 +580,18 @@ class WebTransportProtocol(QuicConnectionProtocol):
             await handler.handle_event(event)
         except WebTransportInputError as error:
             logger.warning(
-                "Rejected WebTransport session input",
-                extra={"session_id": event.session_id, "reason": str(error)},
+                "WebTransport input rejected connection=%s session=%s reason=%s",
+                self.connection_id,
+                event.session_id,
+                error,
             )
             await self._close_failed_stream(handler, event)
             return
         except Exception:
             logger.exception(
-                "WebTransport session failed",
-                extra={"session_id": event.session_id},
+                "WebTransport session failed connection=%s session=%s",
+                self.connection_id,
+                event.session_id,
             )
             await self._close_failed_stream(handler, event)
             return
@@ -553,8 +615,6 @@ class WebTransportProtocol(QuicConnectionProtocol):
         handler.transmit()
 
     async def close_handler(self, session_id: int) -> None:
-        logger.info("WebTransport session ended", extra={"session_id": session_id})
-
         handler = self.handlers.pop(session_id, None)
 
         if handler is None:
@@ -564,8 +624,9 @@ class WebTransportProtocol(QuicConnectionProtocol):
             await handler.close()
         except Exception:
             logger.exception(
-                "WebTransport handler cleanup failed",
-                extra={"session_id": session_id},
+                "WebTransport handler cleanup failed connection=%s session=%s",
+                self.connection_id,
+                session_id,
             )
 
         if not self.handlers:

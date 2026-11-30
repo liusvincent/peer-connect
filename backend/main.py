@@ -15,6 +15,33 @@ import os
 
 logger = logging.getLogger(__name__)
 
+APPLICATION_LOGGERS = (
+    "__main__",
+    "main",
+    "meeting",
+    "rooms",
+    "webrtc",
+    "webtransport",
+)
+
+
+def configure_logging() -> None:
+    level_name = os.getenv("PEER_CONNECT_LOG_LEVEL", "INFO").upper()
+    level = getattr(logging, level_name, None)
+
+    if not isinstance(level, int):
+        raise ValueError(f"Invalid PEER_CONNECT_LOG_LEVEL: {level_name}")
+
+    # Keep dependency logs quiet by default while allowing application modules
+    # to provide a useful lifecycle story.
+    logging.basicConfig(
+        level=logging.WARNING,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    for logger_name in APPLICATION_LOGGERS:
+        logging.getLogger(logger_name).setLevel(level)
+
 
 async def shutdown_server(server, protocols, room_manager: RoomManager) -> None:
     """Stop network input before closing protocols and shared room state."""
@@ -45,10 +72,7 @@ async def shutdown_server(server, protocols, room_manager: RoomManager) -> None:
 
 
 async def main():
-    logging.basicConfig(
-        level=os.getenv("PEER_CONNECT_LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    configure_logging()
 
     host = os.getenv("PEER_CONNECT_HOST", "127.0.0.1")
     port = int(os.getenv("PEER_CONNECT_PORT", "4433"))

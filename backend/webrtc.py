@@ -211,6 +211,7 @@ class WebRTCSession:
         unpublish_track: Callable[[str], Awaitable[None]],
         on_terminate: Callable[[], Awaitable[None]],
         configuration: RTCConfiguration | None = None,
+        participant_id: str = "unknown",
     ) -> None:
         if configuration is None:
             configuration = RTCConfiguration(
@@ -235,6 +236,7 @@ class WebRTCSession:
         self.publish_track = publish_track
         self.unpublish_track = unpublish_track
         self.on_terminate = on_terminate
+        self.participant_id = participant_id
 
         @self.pc.on("track")
         async def on_track(track: MediaStreamTrack):
@@ -257,8 +259,9 @@ class WebRTCSession:
         @self.pc.on("connectionstatechange")
         async def on_connectionstatechange():
             logger.info(
-                "WebRTC connection state changed",
-                extra={"connection_state": self.pc.connectionState},
+                "WebRTC connection state changed participant=%s state=%s",
+                self.participant_id,
+                self.pc.connectionState,
             )
 
             if self.closed:
@@ -271,6 +274,8 @@ class WebRTCSession:
         """Handle the offer created by the browser
         returns the sdp answer
         """
+        started_at = monotonic()
+
         async with self.negotiation_lock:
             if self.closed:
                 raise RuntimeError("WebRTC session is closed")
@@ -283,6 +288,14 @@ class WebRTCSession:
                 await self.pc.setLocalDescription(answer)
 
             media = self._get_outgoing_media()
+
+            logger.debug(
+                "WebRTC negotiation completed participant=%s duration_ms=%d "
+                "subscriptions=%s",
+                self.participant_id,
+                int((monotonic() - started_at) * 1000),
+                len(media),
+            )
 
             return self.pc.localDescription.sdp, media
 
@@ -337,6 +350,7 @@ class WebRTCSession:
                 ),
                 None,
             )
+            created_slot = slot is None
 
             if slot is None:
                 slot_track = ReusableMediaTrack(track.kind)
@@ -378,6 +392,16 @@ class WebRTCSession:
             )
             slot.attach(subscription)
             self.outgoing_subscriptions[key] = subscription
+
+            logger.debug(
+                "Track subscription attached participant=%s publisher=%s "
+                "track=%s kind=%s slot=%s",
+                self.participant_id,
+                publisher_id,
+                track_id,
+                track.kind,
+                "created" if created_slot else "reused",
+            )
             return True
 
     async def remove_remote_participant_track(
@@ -396,6 +420,12 @@ class WebRTCSession:
                 return False
 
             subscription.close()
+            logger.debug(
+                "Track subscription detached participant=%s publisher=%s track=%s",
+                self.participant_id,
+                publisher_id,
+                track_id,
+            )
             return True
 
     async def close(self) -> None:
@@ -420,6 +450,7 @@ class WebRTCSession:
                 slot.close()
 
             await self.pc.close()
+            logger.debug("WebRTC session closed participant=%s", self.participant_id)
 
     def _get_outgoing_media(self) -> list[OutgoingMediaInfo]:
         media = []

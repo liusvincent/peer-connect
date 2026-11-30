@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from messages import (
     ClientRequest,
     ServerResponse,
@@ -29,6 +30,9 @@ from uuid import uuid4
 from enum import StrEnum
 
 
+logger = logging.getLogger(__name__)
+
+
 class MeetingState(StrEnum):
     CONNECTED = "connected"
     IDENTIFIED = "identified"
@@ -45,10 +49,12 @@ class MeetingHandler:
         room_manager: RoomManager,
         send_message: Callable[[ServerMessage], None],
         on_terminated: Callable[[], Awaitable[None]],
+        session_id: str = "unknown",
     ) -> None:
         self.room_manager = room_manager
         self.send_message = send_message
         self.on_terminated = on_terminated
+        self.session_id = session_id
 
         self.participant: Participant | None = None
         self.webrtc: WebRTCSession | None = None
@@ -111,10 +117,12 @@ class MeetingHandler:
         assert isinstance(request, WebRTCOfferRequest)
 
         if self.webrtc is None:
+            participant = self._require_participant()
             self.webrtc = WebRTCSession(
                 self._publish_track,
                 self._unpublish_track,
                 self._handle_webrtc_terminated,
+                participant_id=participant.id,
             )
 
         try:
@@ -163,6 +171,14 @@ class MeetingHandler:
 
         participant, room_id = self._require_participant_in_room()
 
+        logger.debug(
+            "Track published participant=%s room=%s track=%s kind=%s",
+            participant.id,
+            room_id,
+            track.id,
+            track.kind,
+        )
+
         await self.room_manager.publish_track(
             participant_id=participant.id,
             room_id=room_id,
@@ -175,6 +191,13 @@ class MeetingHandler:
             return
 
         participant, room_id = self._require_participant_in_room()
+
+        logger.debug(
+            "Track unpublished participant=%s room=%s track=%s",
+            participant.id,
+            room_id,
+            track_id,
+        )
 
         await self.room_manager.unpublish_track(
             participant_id=participant.id,
@@ -199,6 +222,13 @@ class MeetingHandler:
             on_room_updated=self._send_room_update,
         )
         self.state = MeetingState.IDENTIFIED
+
+        logger.info(
+            "Participant created session=%s participant=%s name=%r",
+            self.session_id,
+            user_id,
+            user_name if len(user_name) <= 64 else f"{user_name[:61]}...",
+        )
 
         return CreateUserResponse(
             request_id=request.request_id,
@@ -265,6 +295,13 @@ class MeetingHandler:
         ):
             return
 
+        participant = self.participant
+        logger.debug(
+            "WebRTC negotiation requested participant=%s subscriptions=%s",
+            participant.id if participant else "unknown",
+            len(webrtc.outgoing_subscriptions),
+        )
+
         self.send_message(
             WebRTCOfferNeeded(
                 event_id=str(uuid4()),
@@ -316,6 +353,13 @@ class MeetingHandler:
         except Exception:
             await self.close()
             raise
+
+        logger.info(
+            "Participant media activated participant=%s room=%s tracks=%s",
+            participant.id,
+            room_id,
+            len(incoming_tracks),
+        )
 
     async def handle_join_room(self, request: ClientRequest) -> ServerResponse:
         assert isinstance(request, JoinRoomRequest)
@@ -377,6 +421,15 @@ class MeetingHandler:
             room_id=room_id,
             camera_enabled=request.camera_enabled,
             microphone_enabled=request.microphone_enabled,
+        )
+
+        logger.debug(
+            "Participant media state updated participant=%s room=%s "
+            "camera=%s microphone=%s",
+            participant.id,
+            room_id,
+            request.camera_enabled,
+            request.microphone_enabled,
         )
 
         return MediaStateUpdatedResponse(request_id=request.request_id)

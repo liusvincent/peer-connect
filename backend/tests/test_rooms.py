@@ -428,6 +428,18 @@ class TestRoomLifecycle:
         sink.stop.assert_awaited_once_with()
         sink_track.stop.assert_called_once_with()
 
+    @pytest.mark.asyncio
+    async def test_close_logs_publication_cleanup_failure(self, caplog):
+        room = Room("room-1")
+        publication = MagicMock(spec=TrackPublication)
+        publication.close.side_effect = RuntimeError("cleanup failed")
+        room.publications[TrackKey("publisher", "camera")] = publication
+        caplog.set_level("ERROR", logger="rooms")
+
+        await room.close()
+
+        assert "Room publication cleanup failed room=room-1" in caplog.text
+
 
 class TestRoomManagerConcurrency:
     @pytest.mark.asyncio
