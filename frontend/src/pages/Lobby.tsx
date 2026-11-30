@@ -58,18 +58,18 @@ export default function Lobby() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center px-6 gap-20">
-      <div className="w-[800px]">
+    <main className="flex h-svh w-full flex-col items-center justify-center gap-8 overflow-hidden px-4 py-6 text-white lg:flex-row lg:gap-16 lg:px-8">
+      <div className="w-full max-w-4xl min-w-0 lg:w-auto lg:flex-1">
         <VideoPreview />
       </div>
 
-      <div className="flex flex-col items-center justify-center gap-3">
-        <h2 className="text-2xl">
+      <div className="flex shrink-0 flex-col items-center justify-center gap-3">
+        <h2 className="text-2xl text-[#e8eaed]">
           Ready to Join?
         </h2>
         <button
           type="button"
-          className="bg-blue-600 w-25 text-white rounded-full px-6 py-3 outline-none disabled:bg-gray-400"
+          className="w-25 rounded-full bg-[#8ab4d6] px-6 py-3 font-medium text-[#163a59] outline-none transition-colors hover:bg-[#79a6cc] hover:brightness-100 disabled:bg-[#3c4043] disabled:text-[#9aa0a6]"
           onClick={handleJoinRoom}
           disabled={!canJoin}
         >
@@ -82,7 +82,7 @@ export default function Lobby() {
       </div>
 
       {displayedError && (
-        <div className="fixed bottom-12 left-4 max-w-sm bg-gray-900 px-4 py-3 text-sm text-white shadow-lg">
+        <div className="fixed bottom-4 left-4 max-w-sm rounded-lg bg-[#303134] px-4 py-3 text-sm text-white shadow-lg">
           <div className="flex items-center gap-4">
             <p>{displayedError}</p>
 

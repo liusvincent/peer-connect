@@ -51,10 +51,10 @@ describe("Home", () => {
     renderHome();
 
     await user.type(
-      screen.getByPlaceholderText("Enter your display name"),
+      screen.getByLabelText("Display name"),
       "Vincent",
     );
-    await user.type(screen.getByPlaceholderText("Enter room code"), "room-1");
+    await user.type(screen.getByLabelText("Room code"), "room-1");
     await user.click(screen.getByRole("button", { name: "Join" }));
 
     expect(screen.getByText("/lobby/room-1")).toBeInTheDocument();
@@ -67,7 +67,7 @@ describe("Home", () => {
     renderHome();
 
     await user.type(
-      screen.getByPlaceholderText("Enter your display name"),
+      screen.getByLabelText("Display name"),
       "Vincent",
     );
     await user.click(screen.getByRole("button", { name: "New" }));

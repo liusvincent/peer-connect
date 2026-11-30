@@ -19,16 +19,20 @@ export default function VideoGrid() {
   const remoteParticipants = Object.values(room?.participants ?? {}).filter(
     (participant) => participant.id !== transport.user?.id,
   );
+  const participantCount = remoteParticipants.length + 1;
+  const tileWidth = getTileWidth(participantCount);
 
   return (
-    <section className="grid w-full grid-cols-1 gap-3 p-3 sm:grid-cols-[repeat(auto-fit,minmax(280px,1fr))]">
-      <VideoTile
-        stream={localMedia.stream}
-        name={transport.user?.name ?? "You"}
-        cameraEnabled={localMedia.cameraEnabled}
-        micEnabled={localMedia.micEnabled}
-        muted
-      />
+    <section className="flex max-h-full w-full max-w-7xl flex-wrap items-center justify-center gap-3 p-3">
+      <div className={tileWidth}>
+        <VideoTile
+          stream={localMedia.stream}
+          name={transport.user?.name ?? "You"}
+          cameraEnabled={localMedia.cameraEnabled}
+          micEnabled={localMedia.micEnabled}
+          muted
+        />
+      </div>
 
       {remoteParticipants.map((participant) => {
         const stream = remoteStreams.get(participant.id) ?? null;
@@ -38,15 +42,32 @@ export default function VideoGrid() {
             .some((track) => track.readyState === "live") ?? false;
 
         return (
-          <VideoTile
-            key={participant.id}
-            stream={stream}
-            name={participant.name}
-            cameraEnabled={participant.camera_enabled && hasLiveVideo}
-            micEnabled={participant.microphone_enabled}
-          />
+          <div key={participant.id} className={tileWidth}>
+            <VideoTile
+              stream={stream}
+              name={participant.name}
+              cameraEnabled={participant.camera_enabled && hasLiveVideo}
+              micEnabled={participant.microphone_enabled}
+            />
+          </div>
         );
       })}
     </section>
   );
+}
+
+function getTileWidth(participantCount: number): string {
+  if (participantCount === 1) {
+    return "w-full max-w-5xl";
+  }
+
+  if (participantCount <= 4) {
+    return "w-[calc(50%-0.375rem)]";
+  }
+
+  if (participantCount <= 6) {
+    return "w-[calc(33.333%-0.5rem)]";
+  }
+
+  return "w-[calc(25%-0.5625rem)]";
 }

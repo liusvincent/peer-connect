@@ -4,11 +4,23 @@
   html,
   body,
   #root {
-    min-height: 100%;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  html {
+    color-scheme: dark;
+  }
+
+  body {
+    background: #131314;
+    color: #e8eaed;
   }
 
   button {
     cursor: pointer;
+    transition: filter 120ms ease;
   }
 
   button:disabled {
@@ -16,6 +28,6 @@
   }
 
   button:not(:disabled):hover {
-    filter: brightness(0.9);
+    filter: brightness(0.95);
   }
 }

@@ -21,7 +21,7 @@ export default function VideoTile({
   const showVideo = stream !== null && cameraEnabled;
 
   return (
-    <article className="relative aspect-video min-w-0 overflow-hidden rounded-xl bg-gray-900">
+    <article className="relative aspect-video min-w-0 overflow-hidden rounded-xl bg-[#303134]">
       {stream && (
         <VideoPlayer
           stream={stream}

@@ -138,8 +138,8 @@ export default function Room() {
   }
 
   return (
-    <main className="flex min-h-screen flex-col overflow-hidden bg-[#202124] pb-8 text-white">
-      <header className="flex items-center justify-between px-5 py-3">
+    <main className="flex h-svh w-full flex-col overflow-hidden bg-[#131314] text-white">
+      <header className="flex shrink-0 items-center justify-between px-5 py-3">
         <div>
           <p className="text-sm text-gray-400">
             Room: {room.id}
@@ -151,13 +151,11 @@ export default function Room() {
         </div>
       </header>
 
-      <section className="flex min-h-0 flex-1 items-center justify-center overflow-auto px-4 py-2">
-        <div className="w-full max-w-7xl">
-          <VideoGrid />
-        </div>
+      <section className="flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4 py-2">
+        <VideoGrid />
       </section>
 
-      <div className="p-3">
+      <div className="shrink-0 p-3">
         <CallControl
           cameraEnabled={localMedia.cameraEnabled}
           micEnabled={localMedia.micEnabled}

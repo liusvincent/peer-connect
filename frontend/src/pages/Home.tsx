@@ -1,5 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { useState } from "react";
+import { Video } from "lucide-react";
 import JoinRoomForm from "../components/JoinRoomForm";
 import { useRoom } from "../hooks/useRoom";
 
@@ -30,7 +31,15 @@ export default function Home() {
   };
 
   return (
-    <main className="flex min-h-screen justify-center p-6">
+    <main className="relative flex min-h-screen flex-col gap-4 p-6 xl:block">
+      <div
+        className="flex items-center gap-2 self-start rounded-full bg-[#b8a7d9] px-3 py-1.5 text-sm text-[#3f2b63] xl:absolute xl:top-9 xl:left-6"
+        aria-label="Peer Connect"
+      >
+        <Video size={16} aria-hidden="true" />
+        <span className="font-medium">Peer Connect</span>
+      </div>
+
       <JoinRoomForm
         onJoin={handleJoin}
         onCreate={handleCreate}

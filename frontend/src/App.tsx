@@ -3,7 +3,6 @@ import { BrowserRouter, Outlet, Routes, Route } from "react-router-dom";
 import Home from "./pages/Home";
 import Lobby from "./pages/Lobby";
 import Room from "./pages/Room";
-import Footer from "./components/Footer";
 
 import { WebTransportProvider } from "./providers/WebTransportProvider";
 import { RoomProvider } from "./providers/RoomProvider";
@@ -33,8 +32,6 @@ export default function App() {
               <Route path="/room/:roomId" element={<Room />} />
             </Route>
           </Routes>
-          
-          <Footer />
         </RoomProvider>
       </WebTransportProvider>
     </BrowserRouter>

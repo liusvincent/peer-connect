@@ -20,51 +20,51 @@ export default function JoinRoomForm({
   const roomBusy = roomStatus !== "idle";
 
   return (
-    <section>
-      <div>
-        <div className="flex gap-1.5">
-          <div className="flex items-center w-140 bg-gray-200 text-gray-700 rounded-full px-1.5 py-1">
-            <input
-              className="bg-gray-200 rounded-full px-6 py-3 outline-none"
-              placeholder="Enter your display name"
-              onChange={(event) => setUserName(event.target.value)}
-            />
+    <section className="mx-auto w-full max-w-[42rem]">
+      <div className="flex gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center rounded-full bg-[#202124] px-1.5 py-1 text-[#e8eaed]">
+          <input
+            className="min-w-0 flex-1 rounded-full bg-transparent px-5 py-3 text-base text-[#e8eaed] outline-none placeholder:text-[#9aa0a6]"
+            placeholder="Name"
+            aria-label="Display name"
+            onChange={(event) => setUserName(event.target.value)}
+          />
 
-            <div className="h-8 w-[1.5px] translate-y-0.5 bg-gray-400" />
+          <div className="h-8 w-px shrink-0 bg-[#5f6368]" />
 
-            <input
-              className="flex-1 bg-transparent px-6 py-3 outline-none"
-              placeholder="Enter room code"
-              onChange={(event) => setRoomCode(event.target.value)}
-            />
-
-            <button
-              type="button"
-              className="
-                bg-blue-600 text-white rounded-full px-6 py-3 outline-none
-                disabled:bg-gray-300
-                disabled:text-gray-600
-              "
-              onClick={() => onJoin(roomCode.trim(), userName.trim())}
-              disabled={!validRoomCode || !validName || roomBusy}
-            >
-              Join
-            </button>
-          </div>
+          <input
+            className="min-w-0 flex-1 bg-transparent px-5 py-3 text-base text-[#e8eaed] outline-none placeholder:text-[#9aa0a6]"
+            placeholder="Room code"
+            aria-label="Room code"
+            onChange={(event) => setRoomCode(event.target.value)}
+          />
 
           <button
             type="button"
             className="
-              bg-green-100 text-black rounded-full px-6 py-3 outline-none
-              disabled:bg-gray-300
-              disabled:text-gray-600
+              inline-flex h-12 min-w-20 items-center justify-center rounded-full bg-[#8ab4d6] px-5 text-base font-medium text-[#163a59] outline-none
+              transition-colors hover:bg-[#79a6cc] hover:brightness-100
+              disabled:bg-[#3c4043] disabled:text-[#9aa0a6]
             "
-            onClick={() => onCreate(userName.trim())}
-            disabled={!validName || roomBusy}
+            onClick={() => onJoin(roomCode.trim(), userName.trim())}
+            disabled={!validRoomCode || !validName || roomBusy}
           >
-            {roomStatus === "creating" ? "Creating..." : "New"}
+            Join
           </button>
         </div>
+
+        <button
+          type="button"
+          className="
+            inline-flex h-12 min-w-20 shrink-0 self-center items-center justify-center rounded-full bg-[#c4eed0] px-5 text-base font-medium text-[#0f5223] outline-none
+            transition-colors hover:bg-[#b7e4c4] hover:brightness-100
+            disabled:bg-[#3c4043] disabled:text-[#9aa0a6]
+          "
+          onClick={() => onCreate(userName.trim())}
+          disabled={!validName || roomBusy}
+        >
+          {roomStatus === "creating" ? "Creating..." : "New"}
+        </button>
       </div>
     </section>
   );
