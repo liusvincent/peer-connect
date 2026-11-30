@@ -22,9 +22,11 @@ type WebTransportContextValue = {
   status: WebTransportStatus;
   user: WebTransportUser | null;
   iceServers: RTCIceServer[];
+  connectionError: string | null;
 
   connect: (userName: string) => Promise<void>;
   disconnect: () => Promise<void>;
+  clearConnectionError: () => void;
   request: <T extends ClientRequest>(
     message: T,
   ) => Promise<ResponseFor<T["type"]>>;

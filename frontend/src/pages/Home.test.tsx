@@ -15,8 +15,17 @@ const room = vi.hoisted(() => ({
   createRoom: vi.fn(),
 }));
 
+const transport = vi.hoisted(() => ({
+  connectionError: null as string | null,
+  clearConnectionError: vi.fn(),
+}));
+
 vi.mock("../hooks/useRoom", () => ({
   useRoom: () => room,
+}));
+
+vi.mock("../hooks/useWebTransport", () => ({
+  useWebTransport: () => transport,
 }));
 
 function Destination() {
@@ -44,6 +53,8 @@ describe("Home", () => {
   beforeEach(() => {
     room.status = "idle";
     room.createRoom.mockReset();
+    transport.connectionError = null;
+    transport.clearConnectionError.mockReset();
   });
 
   it("sends joining users to the lobby with their display name", async () => {
@@ -74,5 +85,17 @@ describe("Home", () => {
 
     expect(room.createRoom).toHaveBeenCalledWith("Vincent");
     expect(await screen.findByText("/room/new-room")).toBeInTheDocument();
+  });
+
+  it("shows and clears an unexpected connection error", async () => {
+    const user = userEvent.setup();
+    transport.connectionError = "Connection lost. Please try again.";
+    renderHome();
+
+    expect(screen.getByText(transport.connectionError)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+
+    expect(transport.clearConnectionError).toHaveBeenCalledOnce();
   });
 });

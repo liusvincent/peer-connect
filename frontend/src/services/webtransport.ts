@@ -56,8 +56,9 @@ export async function connectWebTransport(onClose: CloseProviderHandler): Promis
     await disconnectWebTransport();
     closeHandler = onClose;
 
-    console.log(WEBTRANSPORT_URL)
-    console.log("Creating WebTransport");
+    if (import.meta.env.DEV) {
+      console.debug("[WebTransport] Connecting");
+    }
 
     const currentTransport = new WebTransport(WEBTRANSPORT_URL, {
       serverCertificateHashes: [
@@ -89,10 +90,14 @@ export async function connectWebTransport(onClose: CloseProviderHandler): Promis
     writer = stream.writable.getWriter();
     reader = stream.readable.getReader();
 
+    if (import.meta.env.DEV) {
+      console.debug("[WebTransport] Connected");
+    }
+
     void listenForMessage(reader);
   } catch (err) {
     await disconnectWebTransport().catch((cleanupErr: unknown) => {
-      console.error("WebTransport Cleanup Failed", cleanupErr);
+      console.error("[WebTransport] Cleanup failed", cleanupErr);
     });
     throw new Error("Establish WebTransport Connection Failed", { cause: err });
   }
@@ -110,7 +115,7 @@ async function listenForMessage(
       const { value, done } = await currentReader.read();
 
       if (done) {
-        console.log("WebTransport stream closed");
+        closeError = new Error("WebTransport stream closed unexpectedly");
         break;
       }
 
@@ -126,16 +131,21 @@ async function listenForMessage(
 
         if (!rawMessage.trim()) continue;
 
-        let message: ServerMessage;
+        let parsedMessage: unknown;
 
         try {
-          message = JSON.parse(rawMessage) as ServerMessage;
+          parsedMessage = JSON.parse(rawMessage);
         } catch (err) {
-          console.error("Invalid Server Message", err);
+          console.error("[WebTransport] Invalid server JSON", err);
           continue;
         }
 
-        handleMessage(message);
+        if (!isServerMessageEnvelope(parsedMessage)) {
+          console.error("[WebTransport] Invalid server message envelope");
+          continue;
+        }
+
+        handleMessage(parsedMessage);
       }
     }
   } catch (err) {
@@ -149,7 +159,7 @@ async function listenForMessage(
 
 function handleMessage(message: ServerMessage): void {
   if (message.type === "message-error") {
-    console.error(message.message);
+    console.error(`[WebTransport] Server rejected message: ${message.message}`);
     return;
   }
 
@@ -182,7 +192,7 @@ export function listenToServerEvent(
 function dispatchEvent(event: ServerEvent): void {
   if (event.type === "event-error") {
     console.error(
-      `Server failed to process event ${event.event_id}: ${event.message}`,
+      `[WebTransport] Server failed to process event ${event.event_id}: ${event.message}`,
     );
     return;
   }
@@ -192,10 +202,16 @@ function dispatchEvent(event: ServerEvent): void {
       const task = listener(event);
 
       void Promise.resolve(task).catch((error: unknown) => {
-        console.error(`Server event listener failed for ${event.type}`, error);
+        console.error(
+          `[WebTransport] Event listener failed for ${event.type}`,
+          error,
+        );
       });
     } catch (error) {
-      console.error(`Server event listener failed for ${event.type}`, error);
+      console.error(
+        `[WebTransport] Event listener failed for ${event.type}`,
+        error,
+      );
     }
   }
 }
@@ -310,4 +326,45 @@ function rejectPendingRequests(err: Error): void {
   }
 
   pendingRequests.clear();
+}
+
+function isServerMessageEnvelope(value: unknown): value is ServerMessage {
+  if (!isRecord(value) || typeof value.type !== "string") {
+    return false;
+  }
+
+  switch (value.type) {
+    case "webrtc-answer":
+    case "user-answer":
+    case "joined-room":
+    case "left-room":
+    case "media-state-updated":
+      return typeof value.request_id === "string";
+
+    case "request-error":
+      return (
+        typeof value.request_id === "string" &&
+        typeof value.message === "string"
+      );
+
+    case "webrtc-offer-needed":
+    case "room-updated":
+      return typeof value.event_id === "string";
+
+    case "event-error":
+      return (
+        typeof value.event_id === "string" &&
+        typeof value.message === "string"
+      );
+
+    case "message-error":
+      return typeof value.message === "string";
+
+    default:
+      return false;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }

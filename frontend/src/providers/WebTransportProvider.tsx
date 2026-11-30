@@ -32,13 +32,20 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<WebTransportStatus>("disconnected");
   const [user, setUser] = useState<WebTransportUser | null>(null);
   const [iceServers, setIceServers] = useState<RTCIceServer[]>([]);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
 
   const connectedRef = useRef(false);
   const connectionPromiseRef = useRef<Promise<void> | null>(null);
 
   const handleClose = useCallback((err?: unknown): void => {
+    const wasConnected = connectedRef.current;
+
     if (err) {
-      console.error("WebTransport Disconnected", err);
+      console.error("[WebTransport] Connection closed with error", err);
+
+      if (wasConnected) {
+        setConnectionError("Connection lost. Please try again.");
+      }
     }
 
     connectedRef.current = false;
@@ -56,6 +63,7 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
     }
 
     setStatus("connecting");
+    setConnectionError(null);
 
     const connectionPromise = (async () => {
       await connectWebTransport(handleClose);
@@ -98,6 +106,10 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
 
     setStatus("disconnecting");
     await disconnectWebTransport();
+  }, []);
+
+  const clearConnectionError = useCallback((): void => {
+    setConnectionError(null);
   }, []);
 
   const request = useCallback(
@@ -147,8 +159,10 @@ export function WebTransportProvider({ children }: { children: ReactNode }) {
         status,
         user,
         iceServers,
+        connectionError,
         connect,
         disconnect,
+        clearConnectionError,
         request,
         sendEvent,
         listen,

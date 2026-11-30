@@ -62,11 +62,15 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
   });
 
   pc.addEventListener("icegatheringstatechange", () => {
-    console.log("ICE gathering state:", pc.iceGatheringState);
+    if (import.meta.env.DEV) {
+      console.debug("[WebRTC] ICE gathering state", pc.iceGatheringState);
+    }
   });
 
   pc.addEventListener("iceconnectionstatechange", () => {
-    console.log("ICE connection state:", pc.iceConnectionState);
+    if (import.meta.env.DEV) {
+      console.debug("[WebRTC] ICE connection state", pc.iceConnectionState);
+    }
   });
 
   pc.addEventListener("icecandidate", (event) => {
@@ -87,7 +91,7 @@ export function createWebRTCSession(options: WebRTCSessionOptions): WebRTCSessio
   });
 
   pc.addEventListener("icecandidateerror", (event) => {
-    console.error("ICE candidate error:", event);
+    console.error("[WebRTC] ICE candidate error", event);
   });
 
   function queueIceCandidate(

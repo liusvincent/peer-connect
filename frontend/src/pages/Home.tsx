@@ -3,10 +3,12 @@ import { useState } from "react";
 import { Video } from "lucide-react";
 import JoinRoomForm from "../components/JoinRoomForm";
 import { useRoom } from "../hooks/useRoom";
+import { useWebTransport } from "../hooks/useWebTransport";
 
 export default function Home() {
   const navigate = useNavigate();
   const { createRoom, status: roomStatus } = useRoom();
+  const transport = useWebTransport();
 
   const [error, setError] = useState<string | null>(null);
 
@@ -25,7 +27,7 @@ export default function Home() {
       const room = await createRoom(userName);
       navigate(`/room/${encodeURIComponent(room.id)}`);
     } catch (error) {
-      console.error(error);
+      console.error("[Room] Could not create room", error);
       setError("Could not create the room.");
     }
   };
@@ -46,13 +48,16 @@ export default function Home() {
         roomStatus={roomStatus}
       />
       
-      {error && (
+      {(error || transport.connectionError) && (
         <div className="fixed bottom-12 left-4 max-w-sm bg-gray-900 px-4 py-3 text-sm text-white shadow-lg">
           <div className="flex items-center gap-4">
-            <p>{error}</p>
+            <p>{error ?? transport.connectionError}</p>
 
             <button
-              onClick={() => setError(null)}
+              onClick={() => {
+                setError(null);
+                transport.clearConnectionError();
+              }}
               className="ml-auto font-medium text-blue-300 hover:text-blue-200"
             >
               Dismiss

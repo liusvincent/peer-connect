@@ -254,7 +254,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     pending.controller.abort();
 
     void disconnectTransport().catch((err) => {
-      console.error("Could not cancel room entry", err);
+      console.error("[Room] Could not cancel room entry", err);
     });
   }, [currentLobbyId, disconnectTransport]);
 
@@ -270,7 +270,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     }
 
     void leaveRoom().catch((err) => {
-      console.error("Could not leave the room during navigation", err);
+      console.error("[Room] Could not leave during navigation", err);
     });
   }, [activeRoom, activeStatus, currentRoomId, leaveRoom]);
 

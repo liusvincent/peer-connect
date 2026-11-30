@@ -174,6 +174,21 @@ describe("WebTransport service", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("reports a stream that closes unexpectedly", async () => {
+    const onClose = vi.fn();
+    await connectWebTransport(onClose);
+
+    await currentTransport().reader.cancel();
+
+    await vi.waitFor(() => {
+      expect(onClose).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: "WebTransport stream closed unexpectedly",
+        }),
+      );
+    });
+  });
+
   it("closes an incomplete transport when connection setup times out", async () => {
     vi.useFakeTimers();
     FakeWebTransport.createReady = () => new Promise<void>(() => {});
@@ -224,11 +239,34 @@ describe("WebTransport service", () => {
       expect(second).toHaveBeenCalledOnce();
     });
     expect(consoleError).toHaveBeenCalledWith(
-      "Server event listener failed for room-updated",
+      "[WebTransport] Event listener failed for room-updated",
       expect.any(Error),
     );
 
     unsubscribeFirst();
     unsubscribeSecond();
+  });
+
+  it("ignores messages without a valid protocol envelope", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    await connectWebTransport(vi.fn());
+    const listener = vi.fn();
+    const unsubscribe = listenToServerEvent(listener);
+
+    currentTransport().reader.push(
+      '{"type":"room-updated","room":{"id":"room-1","participants":{}}}\n',
+    );
+    currentTransport().reader.push(
+      '{"event_id":"event-1","type":"room-updated","room":{"id":"room-1","participants":{}}}\n',
+    );
+
+    await vi.waitFor(() => {
+      expect(listener).toHaveBeenCalledOnce();
+    });
+    expect(consoleError).toHaveBeenCalledWith(
+      "[WebTransport] Invalid server message envelope",
+    );
+
+    unsubscribe();
   });
 });

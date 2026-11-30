@@ -42,7 +42,7 @@ export default function Lobby() {
     } catch (err) {
       if (isAbortError(err)) return;
 
-      console.error(err);
+      console.error("[Room] Could not join room", err);
       setLobbyError("Could not join the room.");
     }
   }

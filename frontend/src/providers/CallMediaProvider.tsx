@@ -187,7 +187,7 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
         }
       },
       onIceCandidateError(error) {
-        console.error("Failed to signal ICE candidate", error);
+        console.error("[WebRTC] Could not signal ICE candidate", error);
         closeSession(session, "The call connection failed.");
       },
     });
@@ -394,7 +394,7 @@ export function CallMediaProvider({ children }: { children: ReactNode }) {
     void enqueueNegotiation(() =>
       renegotiate(session, event.event_id, event.media_hint),
     ).catch((err) => {
-      console.error("WebRTC renegotiation failed", err);
+      console.error("[WebRTC] Renegotiation failed", err);
     });
   }, [enqueueNegotiation, renegotiate]);
 

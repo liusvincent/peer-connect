@@ -27,6 +27,8 @@ function Wrapper({ children }: { children: ReactNode }) {
 }
 
 describe("WebTransportProvider", () => {
+  let closeHandler: ((error?: unknown) => void) | undefined;
+
   beforeEach(() => {
     serviceMocks.connect.mockReset();
     serviceMocks.disconnect.mockReset();
@@ -34,7 +36,7 @@ describe("WebTransportProvider", () => {
     serviceMocks.send.mockReset();
     serviceMocks.listen.mockReset().mockReturnValue(vi.fn());
 
-    let closeHandler: ((error?: unknown) => void) | undefined;
+    closeHandler = undefined;
     serviceMocks.connect.mockImplementation(async (handler) => {
       closeHandler = handler;
     });
@@ -135,5 +137,41 @@ describe("WebTransportProvider", () => {
     serviceMocks.disconnect.mockClear();
     window.dispatchEvent(new Event("pagehide"));
     expect(serviceMocks.disconnect).not.toHaveBeenCalled();
+  });
+
+  it("reports an unexpected disconnection after connecting", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    serviceMocks.request.mockResolvedValue({
+      request_id: "user-1",
+      type: "user-answer",
+      id: "participant-1",
+      ice_servers: [],
+    });
+    const { result } = renderHook(() => useWebTransport(), {
+      wrapper: Wrapper,
+    });
+
+    await act(async () => {
+      await result.current.connect("Vincent");
+    });
+
+    act(() => {
+      closeHandler?.(new Error("connection lost"));
+    });
+
+    expect(result.current.status).toBe("disconnected");
+    expect(result.current.connectionError).toBe(
+      "Connection lost. Please try again.",
+    );
+    expect(consoleError).toHaveBeenCalledWith(
+      "[WebTransport] Connection closed with error",
+      expect.any(Error),
+    );
+
+    act(() => {
+      result.current.clearConnectionError();
+    });
+
+    expect(result.current.connectionError).toBeNull();
   });
 });

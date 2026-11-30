@@ -1,5 +1,5 @@
 import { Navigate, useNavigate } from "react-router-dom";
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useWebTransport } from "../hooks/useWebTransport";
 import { useRoom } from "../hooks/useRoom";
@@ -20,6 +20,8 @@ export default function Room() {
   } = useRoom();
   const localMedia = useLocalMedia();
   const callMedia = useCallMedia();
+  const [controlError, setControlError] = useState<string | null>(null);
+  const { setCameraEnabled, setMicEnabled } = localMedia;
   const roomId = room?.id;
   const userId = transport.user?.id;
   const { start: startCallMedia, stop: stopCallMedia } = callMedia;
@@ -46,12 +48,15 @@ export default function Room() {
     void startCallMedia().then(
       () => {
         void syncMediaState().catch((err) => {
-          console.error("Could not sync initial media state", err);
+          setCameraEnabled(false);
+          setMicEnabled(false);
+          setControlError("Could not share your media state. Please try again.");
+          console.error("[Room] Could not sync initial media state", err);
         });
       },
       (err) => {
         if (!(err instanceof DOMException && err.name === "AbortError")) {
-          console.error("Could not start the call", err);
+          console.error("[WebRTC] Could not start call", err);
         }
       },
     );
@@ -59,7 +64,14 @@ export default function Room() {
     return () => {
       stopCallMedia();
     }
-  }, [roomId, startCallMedia, stopCallMedia, userId]);
+  }, [
+    roomId,
+    setCameraEnabled,
+    setMicEnabled,
+    startCallMedia,
+    stopCallMedia,
+    userId,
+  ]);
 
   useEffect(() => {
     const previous = previousTrackAvailabilityRef.current;
@@ -70,13 +82,15 @@ export default function Room() {
 
     if (previous.camera && !hasCameraTrack) {
       void updateMediaState({ cameraEnabled: false }).catch((err) => {
-        console.error("Could not report ended camera track", err);
+        setControlError("Could not update your camera state.");
+        console.error("[Room] Could not report ended camera track", err);
       });
     }
 
     if (previous.microphone && !hasMicrophoneTrack) {
       void updateMediaState({ microphoneEnabled: false }).catch((err) => {
-        console.error("Could not report ended microphone track", err);
+        setControlError("Could not update your microphone state.");
+        console.error("[Room] Could not report ended microphone track", err);
       });
     }
   }, [hasCameraTrack, hasMicrophoneTrack, updateMediaState]);
@@ -86,44 +100,70 @@ export default function Room() {
   }
 
   async function handleCamera(): Promise<void> {
+    setControlError(null);
+
     if (hasCameraTrack) {
+      const previousEnabled = localMedia.cameraEnabled;
       const enabled = !localMedia.cameraEnabled;
       localMedia.setCameraEnabled(enabled);
 
       try {
         await updateMediaState({ cameraEnabled: enabled });
       } catch (err) {
-        console.error("Could not update camera state", err);
+        localMedia.setCameraEnabled(previousEnabled);
+        setControlError("Could not update your camera. Please try again.");
+        console.error("[Room] Could not update camera state", err);
       }
       return;
     }
 
     try {
       await callMedia.publishLocalMedia("video");
+    } catch (err) {
+      console.error("[WebRTC] Could not publish camera media", err);
+      return;
+    }
+
+    try {
       await updateMediaState({ cameraEnabled: true });
     } catch (err) {
-      console.error("Could not publish camera media", err);
+      localMedia.setCameraEnabled(false);
+      setControlError("Could not update your camera. Please try again.");
+      console.error("[Room] Could not report published camera", err);
     }
   }
 
   async function handleMic(): Promise<void> {
+    setControlError(null);
+
     if (hasMicrophoneTrack) {
+      const previousEnabled = localMedia.micEnabled;
       const enabled = !localMedia.micEnabled;
       localMedia.setMicEnabled(enabled);
 
       try {
         await updateMediaState({ microphoneEnabled: enabled });
       } catch (err) {
-        console.error("Could not update microphone state", err);
+        localMedia.setMicEnabled(previousEnabled);
+        setControlError("Could not update your microphone. Please try again.");
+        console.error("[Room] Could not update microphone state", err);
       }
       return;
     }
 
     try {
       await callMedia.publishLocalMedia("audio");
+    } catch (err) {
+      console.error("[WebRTC] Could not publish microphone media", err);
+      return;
+    }
+
+    try {
       await updateMediaState({ microphoneEnabled: true });
     } catch (err) {
-      console.error("Could not publish microphone media", err);
+      localMedia.setMicEnabled(false);
+      setControlError("Could not update your microphone. Please try again.");
+      console.error("[Room] Could not report published microphone", err);
     }
   }
 
@@ -131,7 +171,7 @@ export default function Room() {
     try {
       await leaveRoom();
     } catch (err) {
-      console.error("Could not leave the room cleanly", err);
+      console.error("[Room] Could not leave cleanly", err);
     } finally {
       navigate(`/`, { replace: true });
     }
@@ -174,9 +214,9 @@ export default function Room() {
         />
       </div>
 
-      {(localMedia.error || callMedia.error) && (
+      {(controlError || localMedia.error || callMedia.error) && (
         <div className="fixed bottom-12 left-4 max-w-sm bg-gray-900 px-4 py-3 text-sm text-white shadow-lg">
-          {callMedia.error ??
+          {controlError ?? callMedia.error ??
             `${localMedia.error} That device is not being shared.`}
         </div>
       )}

@@ -180,6 +180,63 @@ describe("Room", () => {
     expect(callMedia.publishLocalMedia).not.toHaveBeenCalled();
   });
 
+  it("restores an existing camera track when its state update fails", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const user = userEvent.setup();
+    localMedia.cameraEnabled = true;
+    localMedia.stream = {
+      getVideoTracks: () => [{ readyState: "live" }],
+      getAudioTracks: () => [],
+    } as unknown as MediaStream;
+    renderRoom();
+
+    await waitFor(() => {
+      expect(room.updateMediaState).toHaveBeenCalledWith({
+        cameraEnabled: true,
+        microphoneEnabled: false,
+      });
+    });
+    localMedia.setCameraEnabled.mockClear();
+    room.updateMediaState.mockRejectedValueOnce(new Error("server error"));
+
+    await user.click(screen.getAllByRole("button")[0]);
+
+    await waitFor(() => {
+      expect(localMedia.setCameraEnabled).toHaveBeenLastCalledWith(true);
+    });
+    expect(screen.getByText(
+      "Could not update your camera. Please try again.",
+    )).toBeInTheDocument();
+    expect(consoleError).toHaveBeenCalledWith(
+      "[Room] Could not update camera state",
+      expect.any(Error),
+    );
+  });
+
+  it("disables newly published media when its state update fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const user = userEvent.setup();
+    renderRoom();
+
+    await waitFor(() => {
+      expect(room.updateMediaState).toHaveBeenCalledWith({
+        cameraEnabled: false,
+        microphoneEnabled: false,
+      });
+    });
+    localMedia.setCameraEnabled.mockClear();
+    room.updateMediaState.mockRejectedValueOnce(new Error("server error"));
+
+    await user.click(screen.getAllByRole("button")[0]);
+
+    await waitFor(() => {
+      expect(localMedia.setCameraEnabled).toHaveBeenCalledWith(false);
+    });
+    expect(screen.getByText(
+      "Could not update your camera. Please try again.",
+    )).toBeInTheDocument();
+  });
+
   it("does not overwrite concurrent camera and microphone changes", () => {
     localMedia.cameraEnabled = true;
     localMedia.micEnabled = true;
