@@ -21,13 +21,14 @@ export default function VideoGrid() {
   );
   const participantCount = remoteParticipants.length + 1;
   const tileWidth = getTileWidth(participantCount);
+  const localName = transport.user ? `${transport.user.name} (You)` : "You";
 
   return (
     <section className="flex max-h-full w-full max-w-7xl flex-wrap items-center justify-center gap-3 p-3">
       <div className={tileWidth}>
         <VideoTile
           stream={localMedia.stream}
-          name={transport.user?.name ?? "You"}
+          name={localName}
           cameraEnabled={localMedia.cameraEnabled}
           micEnabled={localMedia.micEnabled}
           muted

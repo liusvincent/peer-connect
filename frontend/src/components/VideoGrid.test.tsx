@@ -76,6 +76,7 @@ describe("VideoGrid", () => {
   it("renders a remote participant without a media stream", () => {
     render(<VideoGrid />);
 
+    expect(screen.getByText("Vincent (You)")).toBeInTheDocument();
     expect(screen.getByText("Alice")).toBeInTheDocument();
     expect(screen.getByText("A")).toBeInTheDocument();
   });
