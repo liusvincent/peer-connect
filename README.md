@@ -22,16 +22,6 @@ Peer Connect separates control messages from media:
 - **WebTransport** is the control plane. It carries room requests, state updates, SDP offers and answers, ICE candidates, and server events as JSON messages.
 - **WebRTC** is the media plane. Each browser establishes a peer connection with the Python server for sending and receiving audio and video tracks.
 
-```mermaid
-flowchart LR
-    A[React client] <-->|JSON signaling| B[WebTransport server]
-    A <-->|WebRTC audio and video| C[WebRTC media relay]
-    B --> D[Meeting session]
-    D <--> E[Room manager]
-    D <--> C
-    E -->|room updates| B
-```
-
 ## Built With
 
 ### Frontend
