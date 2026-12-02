@@ -1,6 +1,4 @@
-# Peer Connect
-
-[View the live application](https://peer-connect-weld.vercel.app)
+# [Peer Connect](https://peer-connect-weld.vercel.app)
 
 Peer Connect is a full-stack group video calling application inspired by Google Meet. It was built to explore how real-time communication servers work, with WebRTC carrying audio and video and WebTransport carrying a custom JSON signaling protocol.
 
