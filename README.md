@@ -30,8 +30,6 @@ flowchart LR
     E -->|room updates| B
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete system design.
-
 ## Built With
 
 ### Frontend
@@ -158,7 +156,6 @@ npm run build
 
 ## Documentation
 
-- [System architecture](ARCHITECTURE.md)
 - [Frontend architecture and development](frontend/README.md)
 - [Backend architecture and development](backend/README.md)
 
