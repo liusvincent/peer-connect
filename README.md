@@ -1,70 +1,91 @@
-# Peer-Connect 
+# Peer Connect
 
-A personal project to learn about servers. Peer-Connect is a full-stack video calling web application inspired by Google Meet. This project was built to explore how real-time communication servers work and to practice system design through the implementation of an SFU (Selective Forwarding Unit) server.
+Peer Connect is a full-stack group video calling application inspired by Google Meet. It was built to explore how real-time communication servers work, with WebRTC carrying audio and video and WebTransport carrying a custom JSON signaling protocol.
 
-### Built With
-**Frontend**
+The Python backend acts as an SFU-like media relay: it manages rooms and participant state, accepts each participant's media tracks, and redistributes those tracks to the other participants in the room. Peer Connect is a learning project rather than a production SFU.
+
+## Highlights
+
+- Multi-participant rooms with server-authoritative participant and media state.
+- Audio and video transport through WebRTC.
+- Custom room, SDP, and ICE signaling over WebTransport.
+- ICE/STUN connectivity with configurable TURN relay support.
+- Concurrency-safe room, session, subscription, and negotiation lifecycles.
+- Backend integration tests using real WebRTC peer connections and focused frontend provider and protocol tests.
+
+## How It Works
+
+Peer Connect separates control messages from media:
+
+- **WebTransport** is the control plane. It carries room requests, state updates, SDP offers and answers, ICE candidates, and server events as JSON messages.
+- **WebRTC** is the media plane. Each browser establishes a peer connection with the Python server for sending and receiving audio and video tracks.
+
+```mermaid
+flowchart LR
+    A[React client] <-->|JSON signaling| B[WebTransport server]
+    A <-->|WebRTC audio and video| C[WebRTC media relay]
+    B --> D[Meeting session]
+    D <--> E[Room manager]
+    D <--> C
+    E -->|room updates| B
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete system design.
+
+## Built With
+
+### Frontend
+
 - React
+- TypeScript
 - Vite
 - Tailwind CSS
 
-**Backend**
-- Python
+### Backend
 
-**Key Libraries**
-- [aiortc](https://github.com/aiortc/aiortc) — WebRTC implementation
-- [aioquic](https://github.com/aiortc/aioquic) — QUIC and WebTransport implementation
+- Python and `asyncio`
+- [aiortc](https://github.com/aiortc/aiortc) for WebRTC
+- [aioquic](https://github.com/aiortc/aioquic) for QUIC, HTTP/3, and WebTransport
 
 ## Getting Started
 
 ### Prerequisites
-What you need to run this project:
-- [Node.js](https://nodejs.org/) — v20 or later
-- [Python](https://www.python.org/) — v3.11 or later
-- [OpenSSL](https://www.openssl.org/) — required for generating certificates/keys
 
-## Development
+- Node.js 20.19+ or 22.12+
+- Python 3.12
+- OpenSSL
+- A Chromium-based browser with WebTransport support
 
-### Setup
+The following commands are written for macOS and Linux.
 
-1. Clone or fork the repository
+### 1. Clone the repository
+
 ```bash
 git clone https://github.com/liusvincent/peer-connect.git
-```
-
-2. Go to the project directory
-```bash
 cd peer-connect
 ```
 
-3. Install the frontend dependencies
+### 2. Install the frontend
+
 ```bash
 cd frontend
-npm install
+npm ci
+cp .env.example .env.local
 ```
 
-4. Install the backend dependencies.
+### 3. Install the backend
+
 ```bash
 cd ../backend
-python -m venv .venv
-```
-
-Activate the virtual environment:
-macOS/Linux
-```bash
+python3.12 -m venv .venv
 source .venv/bin/activate
-```
-Windows
-```bash
-.venv\Scripts\activate
+python -m pip install -r requirements.txt
 ```
 
-Then install the Python dependencies:
-```bash
-pip install -r requirements.txt
-```
+### 4. Generate a local TLS certificate
 
-5. Generate a local TLS certificate
+WebTransport requires a TLS certificate. From the `backend` directory, run:
+
 ```bash
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
   -keyout key.pem -out cert.pem \
@@ -72,51 +93,84 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
   -subj "/CN=localhost"
 ```
 
-Then generate the SHA-256 fingerprint:
+Generate its SHA-256 fingerprint:
+
 ```bash
-openssl x509 -in cert.pem -outform DER | openssl dgst -sha256 | awk '{print toupper($2)}'
+openssl x509 -in cert.pem -outform DER \
+  | openssl dgst -sha256 \
+  | awk '{print toupper($2)}'
 ```
 
-Paste the output into [frontend/src/services/webtransport.ts](frontend/src/services/webtransport.ts)
+Add the fingerprint to `frontend/.env.local`:
+
+```env
+VITE_WEBTRANSPORT_URL=https://localhost:4433/wt
+VITE_WEBTRANSPORT_CERTIFICATE_HASH=YOUR_64_CHARACTER_SHA256_HASH
+```
 
 > [!NOTE]
-> The certificate's validity period must not exceed 14 days. Otherwise, the browser will reject the WebTransport connection during the handshake.
+> The certificate validity period must not exceed 14 days, and the configured fingerprint must match the generated certificate.
 
-6. Start the backend server
+### 5. Start the backend
 
-From the backend directory:
+From the `backend` directory with the virtual environment active:
+
 ```bash
 python main.py
 ```
 
-7. Start the frontend development server
+The WebTransport server listens on `https://localhost:4433/wt`.
 
-Open another terminal and run:
+### 6. Start the frontend
+
+In another terminal:
+
 ```bash
 cd frontend
 npm run dev
 ```
 
-8. Open the local development URL shown by Vite in your browser
-`http://localhost:5173`
+Open the local URL printed by Vite, normally `http://localhost:5173`.
 
-> [!NOTE]
-> Because Peer-Connect uses WebRTC and WebTransport, your browser may require you to trust the locally generated certificate before a WebTransport connection can be established.
+## Testing
 
-## Deployment
+### Backend
 
-Peer-connect frontend is deployed on Vercel, and the backend is deployed on a Linux VM.
+From the `backend` directory with the virtual environment active:
 
-## Architecture
+```bash
+# Unit tests
+pytest -m "not integration"
 
-Peer-Connect uses an SFU server for multi-user video calls. Clients establish WebRTC connections with the SFU, which forwards media tracks between participants. WebTransport is used for communication between the client and server.
+# Real WebRTC integration tests
+pytest -m integration
+```
 
-For a detailed explanation, see [`docs/architecture.md`](docs/architecture.md).
+### Frontend
+
+From the `frontend` directory:
+
+```bash
+npm test
+npm run lint
+npm run build
+```
 
 ## Documentation
 
-Additional documentation is available in the [`docs`](docs) directory. It covers the system design, architectural decisions, design patterns, and overall code structure of the project.
+- [System architecture](ARCHITECTURE.md)
+- [Frontend architecture and development](frontend/README.md)
+- [Backend architecture and development](backend/README.md)
+
+## Deployment
+
+The repository includes a Vercel configuration for the frontend and a Dockerfile with Docker Compose configuration for deploying the backend to a Linux host. A public deployment must provide:
+
+- A valid TLS certificate and matching frontend certificate hash.
+- UDP access to the backend's QUIC/WebTransport port.
+- Frontend and backend environment configuration.
+- A separately deployed TURN server when relay connectivity is required.
 
 ## License
 
-This project is licensed under the MIT License. See [`LICENSE`](LICENSE) for details.
+Peer Connect is licensed under the MIT License. See [LICENSE](LICENSE) for details.
